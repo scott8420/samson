@@ -33,6 +33,8 @@ add_library(samson_core STATIC
     src/core/Files.cpp
     # s005: seal / open runs on a worker thread, reported by events.
     src/core/Runner.cpp
+    # s006: the archive profiles, journaled; put() writes through to disk.
+    src/core/Profiles.cpp
 )
 target_include_directories(samson_core PUBLIC include)
 # s005: the Runner seals / opens, so the core sits on the vault (still GTK-free;
@@ -135,6 +137,11 @@ add_executable(samson
     ${SAMSON_RESOURCES_C}
     src/main.cpp
     src/App.cpp
+    # s006: the Archive page (profiles + Create), its own class beside Shell.
+    src/ArchivePage.cpp
+    # s006: Check & Restore -- the finished archives, and the listing window.
+    src/RestorePage.cpp
+    src/BrowseWindow.cpp
     # Follows the desktop's light/dark preference (GTK4 will not do it for us
     # and we do not link libadwaita). Needs no new dependency: the D-Bus and
     # GSettings calls are GIO, which gtkmm-4.0 already brings in.

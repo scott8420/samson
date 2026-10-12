@@ -12,6 +12,7 @@
 #include "vault/Keys.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -28,11 +29,12 @@ struct Job {
 };
 
 struct RunEvent {
-    enum class Type { Started, Done, Failed, Touch, Finished };
+    enum class Type { Started, Done, Failed, Touch, Finished, Progress };
     Type type;
-    std::string id;      // empty for Touch / Finished
+    std::string id;      // empty for Touch / Finished / Progress
     std::string out;     // Done: what was written
-    std::string msg;     // Failed: why; Finished: summary
+    std::string msg;     // Failed: why; Finished: summary; Progress: what (may be "")
+    std::uint64_t n = 0; // Progress: bytes so far
 };
 
 class Runner {

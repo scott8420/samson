@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <streambuf>
 #include <string>
 #include <vector>
@@ -58,6 +59,9 @@ private:
 };
 
 // SHA-256 of a whole file, streamed (verify without any key).
-std::string sha256_file(const std::filesystem::path& p, std::uint64_t* size = nullptr);
+// `each`, if given, is called with the bytes read so far every 32 MiB (it
+// may throw to stop).
+std::string sha256_file(const std::filesystem::path& p, std::uint64_t* size = nullptr,
+                        const std::function<void(std::uint64_t)>& each = {});
 
 }  // namespace samson::archive

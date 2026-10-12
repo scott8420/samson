@@ -60,7 +60,7 @@ Profile Profile::load(const fs::path& p) {
     } catch (const std::exception& e) {
         throw Error(Errc::BadHeader, "profile " + p.string() + ": " + e.what());
     }
-    if (pr.sources.empty()) throw Error(Errc::BadHeader, "profile has no sources");
+    // No sources is a valid profile (just made in the window); create() refuses it.
     if (pr.part_size < (1ull << 20)) throw Error(Errc::BadHeader, "part_size must be at least 1M");
     if (pr.zstd_level < 1 || pr.zstd_level > 19) throw Error(Errc::BadHeader, "zstd_level must be 1..19");
     return pr;

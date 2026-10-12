@@ -33,14 +33,25 @@ struct CreateResult {
     std::vector<Skipped> skipped;
 };
 
+// Progress. A named report ("read", "checked", "restored", "gathering ...")
+// comes every 256 MiB; a TICK (what == "") comes far more often -- every
+// 32 MiB and every 256 entries -- so a window can move its bar and stop the
+// run: a callback that throws vault::Error(Errc::Cancelled) stops it, with
+// the same cleanup as any other failure. The CLI ignores ticks.
 using Progress = std::function<void(const std::string& what, std::uint64_t bytes_in)>;
+
+// What a profile would gather, without reading a byte of any file: one walk
+// with the excludes applied (so the window can show a real progress bar).
+struct Scan { std::uint64_t files = 0, dirs = 0, links = 0, bytes = 0; };
+Scan scan(const Profile& p, const Progress& progress = {});
 
 CreateResult create(const Profile& p, const std::vector<vault::Recipient>& rs,
                     const std::string& date, const Progress& progress = {});
 
 // Key-free check: every part present, right size, right SHA-256.
 struct VerifyResult { bool ok = true; std::vector<std::string> problems; std::uint64_t bytes = 0; };
-VerifyResult verify_parts(const std::filesystem::path& dir);
+// Progress: ticks (what == "") with the bytes checked so far; may throw to stop.
+VerifyResult verify_parts(const std::filesystem::path& dir, const Progress& progress = {});
 
 // The sealed listing.
 struct IndexEntry { std::string path; char type; std::uint64_t size; std::int64_t mtime; };
@@ -61,6 +72,25 @@ struct RestoreResult { std::filesystem::path dir; std::uint64_t files = 0, bytes
 RestoreResult restore(const std::filesystem::path& dir, const std::vector<const vault::Identity*>& ids,
                       const std::filesystem::path& out, const std::vector<std::string>& only,
                       const Progress& progress = {});
+
+// Restore exactly these paths (as the index names them); a folder brings
+// everything under it. Names are matched literally -- a file called
+// "a[1].txt" is not a pattern. Otherwise as restore().
+RestoreResult restore_paths(const std::filesystem::path& dir, const std::vector<const vault::Identity*>& ids,
+                            const std::filesystem::path& out, const std::vector<std::string>& paths,
+                            const Progress& progress = {});
+
+// The finished archives in an outbox (folders holding <name>.manifest.json;
+// ".incomplete" folders are never listed), newest name first. Read from the
+// clear manifests -- no key needed.
+struct SetInfo {
+    std::filesystem::path dir;
+    std::string name, created;
+    std::uint64_t total_size = 0;
+    std::size_t parts = 0;
+    std::string problem;          // manifest unreadable: listed, with why
+};
+std::vector<SetInfo> list_sets(const std::filesystem::path& outbox);
 
 // The archive's base name from its folder ("…/yearly-2026-10-11").
 std::string base_name(const std::filesystem::path& dir);

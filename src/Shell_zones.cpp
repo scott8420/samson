@@ -1,4 +1,6 @@
 #include "Shell.hpp"
+#include "ArchivePage.hpp"
+#include "RestorePage.hpp"
 #include "Log.hpp"
 
 #include <gtkmm/headerbar.h>
@@ -10,7 +12,7 @@ namespace samson {
 
 void Shell::build_shell() {  // zone: window, header, sidebar + stack
     set_title("Samson");
-    set_default_size(820, 560);
+    set_default_size(860, 680);
 
     auto header = Gtk::make_managed<Gtk::HeaderBar>();
     m_logo_button.set_icon_name("samson-logo-symbolic");
@@ -96,6 +98,38 @@ void Shell::build_files_page() {  // zone: the Files page
     m_files_page.append(*bar);
 
     m_stack.add(m_files_page, "files", "Files");
+}
+
+void Shell::build_archive_page() {  // zone: the Archive page
+    ArchivePage::Host h;
+    h.runner = &m_runner;
+    h.wake = [this] { m_dispatch.emit(); };
+    h.recipients = [this] { load_keys(); return m_ring.recipients(); };
+    h.other_busy = [this] { return m_runner.running() && !m_sink; };
+    h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_archive->on_event(e); }; update_actions(); };
+    h.task_ended = [this] { m_sink = nullptr; update_actions(); };
+    h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
+    h.journal_changed = [this] { update_undo_ui(); update_actions(); };
+    h.archive_made = [this] { if (m_restore) m_restore->reload(); };
+    m_archive = std::make_unique<ArchivePage>(std::move(h));
+    m_archive->build();
+    m_stack.add(*m_archive, "archive", "Archive");
+}
+
+void Shell::build_restore_page() {  // zone: Check & Restore
+    RestorePage::Host h;
+    h.runner = &m_runner;
+    h.wake = [this] { m_dispatch.emit(); };
+    h.other_busy = [this] { return m_runner.running() && !m_sink; };
+    h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_restore->on_event(e); }; update_actions(); };
+    h.task_ended = [this] { m_sink = nullptr; update_actions(); };
+    h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
+    h.identity = [this] { return static_cast<const vault::Identity*>(m_identity.get()); };
+    h.outboxes = [this] { return m_archive ? m_archive->outboxes() : std::vector<std::filesystem::path>{}; };
+    h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
+    m_restore = std::make_unique<RestorePage>(std::move(h));
+    m_restore->build();
+    m_stack.add(*m_restore, "restore", "Check & Restore");
 }
 
 void Shell::build_keys_page() {  // zone: the Keys page

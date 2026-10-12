@@ -36,6 +36,9 @@ void Shell::bind_actions() {  // bindings
     // to this thread.
     m_dispatch.connect(sigc::mem_fun(*this, &Shell::on_run_events));
 
+    // Undo / Redo name the visible page's last step.
+    m_stack.property_visible_child().signal_changed().connect([this] { update_undo_ui(); update_actions(); });
+
     // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y from anywhere but a text box, and
     // Delete in the list. Bubble phase: only keys nothing else took
     // (Cairn's lesson -- an accelerator would steal Ctrl+Z from entries).

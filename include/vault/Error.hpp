@@ -23,6 +23,7 @@ enum class Errc {
     Pin,            // PIN wrong, locked, or not given
     Recovery,       // recovery code malformed or its checksum fails
     Keyring,        // keyring file unreadable / malformed
+    Cancelled,      // stopped by the user (a progress callback asked to stop)
 };
 
 class Error : public std::runtime_error {

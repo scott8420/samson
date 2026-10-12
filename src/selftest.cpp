@@ -15,6 +15,7 @@
 #include "core/Shortcuts.hpp"
 #include "core/Stones.hpp"
 #include "core/Files.hpp"
+#include "core/Profiles.hpp"
 #include "core/Runner.hpp"
 #include "vault/Seal.hpp"
 #include "core/Undo.hpp"
@@ -547,6 +548,106 @@ int main() {
     }
 
 
+
+    // ── s006: archive profiles (journaled, written through to disk) ─────────
+    std::cout << "\n-- profiles --\n";
+    {
+        namespace fs = std::filesystem;
+        using core::Profiles;
+        using core::ProfilesJournal;
+        const fs::path dir = fs::temp_directory_path() / "samson_profiles_selftest";
+        fs::remove_all(dir);
+        struct Fix {
+            fs::path d;
+            Profiles p;
+            ProfilesJournal j{p};
+            explicit Fix(const fs::path& d_) : d(d_), p(d_) {
+                fs::remove_all(d);
+                p.set_door([this] { return j.open(); });
+                core::profiles::create(j, p, "yearly", "/home/s/Samson/outbox");
+                core::profiles::add_sources(j, p, "yearly", {"/home/s/Documents", "/home/s/Pictures"});
+                j.clear();   // the fixture is not a step
+            }
+        };
+        using Snap = std::vector<std::pair<std::string, samson::archive::Profile>>;
+        auto snap = [](const Profiles& p) {
+            Snap out;
+            for (const auto& id : p.ids()) out.emplace_back(id, *p.get(id));
+            return out;
+        };
+        // What is on disk, read back fresh: the files must say what the store says.
+        auto disk = [](const fs::path& d) {
+            Profiles q(d);
+            q.load();
+            Snap out;
+            for (const auto& id : q.ids()) out.emplace_back(id, *q.get(id));
+            return out;
+        };
+        for (const auto& v : core::profiles::verbs()) {
+            Fix x(dir);
+            const auto before = snap(x.p);
+            v.run(x.j, x.p, "yearly");
+            const auto after = snap(x.p);
+            check("profiles gate/" + v.name + ": through the one door", x.p.strays() == 0);
+            check("profiles gate/" + v.name + ": is a step", x.j.size() == 1 && !(after == before));
+            check("profiles gate/" + v.name + ": disk says the same", disk(dir) == after);
+            x.j.undo();
+            check("profiles gate/" + v.name + ": undo puts it back exactly, on disk too",
+                  snap(x.p) == before && disk(dir) == before);
+            x.j.redo();
+            check("profiles gate/" + v.name + ": redo reproduces it", snap(x.p) == after && disk(dir) == after);
+        }
+        {
+            Fix x(dir);
+            x.p.put("stray", samson::archive::Profile{});
+            check("profiles gate: a write around the door is a stray", x.p.strays() == 1);
+        }
+        {
+            Fix x(dir);
+            namespace pv = core::profiles;
+            check("names: bad ones refused", !pv::name_problem("").empty() && !pv::name_problem(".x").empty() &&
+                  !pv::name_problem("a/b").empty() && !pv::name_problem("a b").empty() && pv::name_problem("yearly-2.x_1").empty());
+            check("create refuses a bad name and a taken one, no step",
+                  !pv::create(x.j, x.p, "a/b", "/o") && !pv::create(x.j, x.p, "yearly", "/o") && x.j.size() == 0);
+            check("new profile gets the default excludes", !x.p.get("yearly")->excludes.empty());
+            check("add_sources: only new ones, label names it",
+                  pv::add_sources(x.j, x.p, "yearly", {"/home/s/Documents", "/home/s/Music/"}) &&
+                  x.p.get("yearly")->sources.size() == 3 && x.j.undo_label() == "Add “Music”",
+                  x.j.undo_label());
+            check("add_sources: nothing new is no step", !pv::add_sources(x.j, x.p, "yearly", {"/home/s/Pictures"}) && x.j.size() == 1);
+            check("add_exclude trims; repeat is no step",
+                  pv::add_exclude(x.j, x.p, "yearly", "  *.iso ") && x.p.get("yearly")->excludes.back() == "*.iso" &&
+                  !pv::add_exclude(x.j, x.p, "yearly", "*.iso") && !pv::add_exclude(x.j, x.p, "yearly", "   "));
+            check("set_part_size to itself is no step", !pv::set_part_size(x.j, x.p, "yearly", x.p.get("yearly")->part_size));
+            check("verbs on a missing profile do nothing", !pv::add_exclude(x.j, x.p, "nope", "x") && !pv::remove(x.j, x.p, "nope"));
+            pv::remove(x.j, x.p, "yearly");
+            check("delete removes the file", !fs::exists(dir / "yearly.json") && x.p.ids().empty());
+            x.j.undo();
+            check("undo delete brings the file back", fs::exists(dir / "yearly.json") && x.p.get("yearly")->sources.size() == 3);
+            check("undo label", x.j.redo_label() == "Delete profile “yearly”");
+        }
+        {
+            // A profile file that does not parse is reported, not fatal.
+            Fix x(dir);
+            std::ofstream(dir / "broken.json") << "{nope";
+            std::ofstream(dir / "notes.txt") << "not a profile";
+            Profiles q(dir);
+            q.load();
+            check("load: broken file reported, good one read",
+                  q.load_errors().size() == 1 && q.ids() == std::vector<std::string>{"yearly"});
+        }
+        {
+            // A disk error does not throw through the journal.
+            Fix x(dir);
+            fs::remove_all(dir);
+            std::ofstream(dir) << "a file where the folder should be";
+            const bool kept = core::profiles::add_exclude(x.j, x.p, "yearly", "*.tmp");
+            check("write failure: step kept, error said, journal not stuck",
+                  kept && !x.p.last_error().empty() && !x.j.open(), x.p.last_error());
+            fs::remove(dir);
+        }
+        fs::remove_all(dir);
+    }
 
     std::cout << "-----------------------------------------------\n";
     std::cout << g_pass << " pass / " << g_fail << " fail\n";

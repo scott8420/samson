@@ -1,5 +1,6 @@
 #include "Shell.hpp"
 #include "AboutWindow.hpp"
+#include "ArchivePage.hpp"
 #include "Log.hpp"
 #include "Registry.hpp"
 #include "ShortcutsDialog.hpp"
@@ -147,6 +148,7 @@ void Shell::on_test_keys() {  // handler: seal + open a test message with the un
 
 void Shell::on_undo() {  // handler
     if (m_runner.running()) return;
+    if (on_archive_page()) { m_archive->undo(); return; }
     const auto r = m_journal.undo();
     if (!r.done) return;
     m_sel = r.selection;
@@ -156,6 +158,7 @@ void Shell::on_undo() {  // handler
 
 void Shell::on_redo() {  // handler
     if (m_runner.running()) return;
+    if (on_archive_page()) { m_archive->redo(); return; }
     const auto r = m_journal.redo();
     if (!r.done) return;
     m_sel = r.selection;

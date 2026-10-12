@@ -1,5 +1,7 @@
 #include "Shell.hpp"
 #include "AboutWindow.hpp"
+#include "ArchivePage.hpp"
+#include "RestorePage.hpp"
 #include "SecretDialog.hpp"
 #include "ShortcutsDialog.hpp"
 #include "Log.hpp"
@@ -40,6 +42,8 @@ Shell::Shell()
 }
 
 Shell::~Shell() {
+    if (m_archive) m_archive->stop_run();   // a create in progress stops and deletes its half-made folder
+    if (m_restore) m_restore->stop_run();   // a restore keeps what it had as .INCOMPLETE
     m_runner.cancel();
     m_runner.join();   // the worker may hold m_identity: stop it first
 }
@@ -47,6 +51,8 @@ Shell::~Shell() {
 void Shell::build_ui() {
     build_shell();       // zone
     build_files_page();  // zone
+    build_archive_page(); // zone
+    build_restore_page(); // zone
     build_keys_page();   // zone
     bind_actions();      // bindings
     load_keys();         // helper

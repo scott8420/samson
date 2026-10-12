@@ -30,7 +30,7 @@ trap 'pkill -x samson; kill $xpid 2>/dev/null' EXIT
 sleep 1
 app() { (dbus-run-session -- env "$@" "$B/samson" ${FILES[@]+"${FILES[@]}"} >>$W/app.log 2>&1 &); sleep 3; }
 quit() { pkill -x samson; sleep 0.7; }
-go() { xdotool mousemove 760 525 click 1; sleep 1.5; }       # the Seal / Open button
+go() { xdotool mousemove 800 645 click 1; sleep 1.5; }       # the Seal / Open button
 logged() { grep -q "$1" $W/app.log; }
 
 echo "-- not ready: an empty keyring refuses to seal --"

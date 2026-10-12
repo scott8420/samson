@@ -1,4 +1,6 @@
 #include "Shell.hpp"
+#include "ArchivePage.hpp"
+#include "RestorePage.hpp"
 #include "Log.hpp"
 #include "SecretDialog.hpp"
 #include "vault/Error.hpp"
@@ -152,6 +154,9 @@ void Shell::start_run() {  // helper
 void Shell::on_run_events() {  // helper: the Dispatcher's slot (UI thread)
     using T = core::RunEvent::Type;
     for (auto& e : m_runner.drain()) {
+        // A page's task: its events are its own (its task_ended clears the
+        // sink on Finished / Failed -- so call a copy).
+        if (m_sink) { auto sink = m_sink; sink(e); continue; }
         switch (e.type) {
             case T::Started:
                 m_rows[e.id].st = RowState::St::Running;
@@ -189,6 +194,8 @@ void Shell::on_run_events() {  // helper: the Dispatcher's slot (UI thread)
                     banner("Touch the YubiKey if it is blinking.", "warning");
                 }
                 break;
+            case T::Progress:
+                break;   // the Files page's runs report per file, not by bytes
             case T::Finished:
                 if (m_task_is_test) {
                     m_keys_result.set_text(e.msg);
@@ -356,7 +363,7 @@ void Shell::update_actions() {  // helper: what can be pressed now
         (core::files::kind_of(m_files.get(id)->path) == core::files::Kind::Seal ? seals : opens)++;
     }
     std::string go;
-    if (running) go = "Working…";
+    if (running && !m_sink) go = "Working…";
     else if (seals && opens) go = "Seal " + std::to_string(seals) + " · Open " + std::to_string(opens);
     else if (seals) go = "Seal " + std::to_string(seals);
     else if (opens) go = "Open " + std::to_string(opens);
@@ -368,8 +375,11 @@ void Shell::update_actions() {  // helper: what can be pressed now
     if (m_act_cancel) m_act_cancel->set_enabled(running && !m_task_is_test);
     if (m_act_show)   m_act_show->set_enabled(m_opened_any && !m_open_dir.empty());
     if (m_act_lock)   m_act_lock->set_enabled(m_identity && !running);
-    if (m_act_undo)   m_act_undo->set_enabled(!running && m_journal.can_undo());
-    if (m_act_redo)   m_act_redo->set_enabled(!running && m_journal.can_redo());
+    const bool arch = on_archive_page();
+    if (m_act_undo)   m_act_undo->set_enabled(!running && (arch ? m_archive->journal().can_undo() : m_journal.can_undo()));
+    if (m_act_redo)   m_act_redo->set_enabled(!running && (arch ? m_archive->journal().can_redo() : m_journal.can_redo()));
+    if (m_archive) m_archive->refresh();
+    if (m_restore) m_restore->refresh();
     m_cancel_button.set_visible(running && !m_task_is_test);
     m_show_button.set_visible(m_opened_any);
     m_add_button.set_sensitive(!running);
@@ -377,8 +387,14 @@ void Shell::update_actions() {  // helper: what can be pressed now
     m_lock_button.set_tooltip_text("Lock -- forget " + (m_identity_label.empty() ? std::string("the key") : m_identity_label));
 }
 
+bool Shell::on_archive_page() const {  // helper
+    return m_archive && const_cast<widgets::Stack&>(m_stack).get_visible_child() == m_archive.get();
+}
+
 void Shell::update_undo_ui() {  // helper
-    const std::string u = m_journal.undo_label(), r = m_journal.redo_label();
+    const bool arch = on_archive_page();
+    const std::string u = arch ? m_archive->journal().undo_label() : m_journal.undo_label();
+    const std::string r = arch ? m_archive->journal().redo_label() : m_journal.redo_label();
     if (m_edit_menu) {
         m_edit_menu->remove_all();
         m_edit_menu->append(u.empty() ? "Undo" : "Undo " + u, "win.undo");

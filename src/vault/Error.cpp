@@ -19,6 +19,7 @@ const char* errc_name(Errc c) {
         case Errc::Pin:          return "pin";
         case Errc::Recovery:     return "recovery";
         case Errc::Keyring:      return "keyring";
+        case Errc::Cancelled:    return "cancelled";
     }
     return "?";
 }

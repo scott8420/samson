@@ -116,7 +116,7 @@ PartSource::int_type PartSource::underflow() {
     }
 }
 
-std::string sha256_file(const fs::path& p, std::uint64_t* size) {
+std::string sha256_file(const fs::path& p, std::uint64_t* size, const std::function<void(std::uint64_t)>& each) {
     std::ifstream f(p, std::ios::binary);
     if (!f) throw Error(Errc::Io, "cannot read " + p.filename().string());
     struct H { EVP_MD_CTX* c = EVP_MD_CTX_new(); ~H() { EVP_MD_CTX_free(c); } } hh;
@@ -127,6 +127,7 @@ std::string sha256_file(const fs::path& p, std::uint64_t* size) {
         f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
         const auto got = f.gcount();
         if (got > 0) { EVP_DigestUpdate(hh.c, buf.data(), static_cast<std::size_t>(got)); n += static_cast<std::uint64_t>(got); }
+        if (each && n % (32ull << 20) == 0 && got > 0) each(n);
     }
     if (f.bad()) throw Error(Errc::Io, "read failed on " + p.filename().string());
     unsigned char d[32];

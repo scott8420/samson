@@ -9,6 +9,7 @@
 
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <set>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -29,7 +30,9 @@ using nlohmann::ordered_json;
 
 namespace {
 
-constexpr std::uint64_t kProgressEvery = 256ull << 20;
+constexpr std::uint64_t kProgressEvery = 256ull << 20;   // a named report
+constexpr std::uint64_t kTickEvery = 32ull << 20;        // a tick (what == "")
+constexpr std::uint64_t kTickEntries = 256;
 
 struct ArchiveFree      { void operator()(struct ::archive* a) const { archive_write_free(a); } };
 struct ReadArchiveFree  { void operator()(struct ::archive* a) const { archive_read_free(a); } };
@@ -74,6 +77,18 @@ struct Writer {
     CreateResult* res = nullptr;
     ordered_json entries = ordered_json::array();
     std::uint64_t next_report = kProgressEvery;
+    std::uint64_t next_tick = kTickEvery, entries_seen = 0;
+
+    // Between files only: a tick may throw (Cancelled) and that must never
+    // cross libarchive.
+    void tick() {
+        if (!progress || !*progress) return;
+        ++entries_seen;
+        if (res->bytes_in >= next_tick || entries_seen % kTickEntries == 1) {
+            (*progress)("", res->bytes_in);
+            next_tick = res->bytes_in + kTickEvery;
+        }
+    }
 
     static la_ssize_t on_write(struct ::archive*, void* ctx, const void* buf, size_t n) {
         auto* w = static_cast<Writer*>(ctx);
@@ -122,6 +137,12 @@ struct Writer {
             if (w < 0) { ::close(fd); la_fail(a, "writing " + tar_path); }
             left -= static_cast<std::uint64_t>(r);
             got_total += static_cast<std::uint64_t>(r);
+            // A tick inside a big file, so Cancel does not wait for 20 GB.
+            if (progress && *progress && res->bytes_in + got_total >= next_tick) {
+                next_tick = res->bytes_in + got_total + kTickEvery;
+                try { (*progress)("", res->bytes_in + got_total); }
+                catch (...) { ::close(fd); throw; }
+            }
         }
         ::close(fd);
         if (left) skip(tar_path, "file shrank while being read; archived copy is zero-padded");
@@ -135,6 +156,7 @@ struct Writer {
     }
 
     void walk(const fs::path& abs, const std::string& tar_path, const fs::path& rel) {
+        tick();
         struct stat st{};
         if (::lstat(abs.c_str(), &st) != 0) { skip(tar_path, std::string("cannot stat: ") + std::strerror(errno)); return; }
         if (S_ISREG(st.st_mode)) { file(abs, tar_path, st); return; }
@@ -231,13 +253,15 @@ std::string base_name(const fs::path& dir) {
 
 namespace {
 // `name` is explicit because create() verifies inside name.incomplete/.
-VerifyResult verify_named(const fs::path& dir, const std::string& name);
+VerifyResult verify_named(const fs::path& dir, const std::string& name, const Progress& progress = {});
 }  // namespace
 
 // ── create ──────────────────────────────────────────────────────────────────
 CreateResult create(const Profile& p, const std::vector<vault::Recipient>& rs,
                     const std::string& date, const Progress& progress) {
     vault::check_policy(rs);
+    if (p.sources.empty()) throw Error(Errc::Io, "the profile has no folders to archive");
+    if (p.outbox.empty()) throw Error(Errc::Io, "the profile has no outbox");
     CreateResult res;
     res.name = p.name + "-" + date;
     const fs::path final_dir = p.outbox / res.name;
@@ -334,7 +358,11 @@ CreateResult create(const Profile& p, const std::vector<vault::Recipient>& rs,
 
         // Re-read every byte from disk before calling it an archive.
         if (progress) progress("verifying parts", res.bytes_in);
-        const VerifyResult v = verify_named(stage, res.name);
+        // Ticks while re-reading carry bytes_in (the bar stays full); they
+        // are there so Cancel still works during the check.
+        const VerifyResult v = verify_named(stage, res.name, [&](const std::string&, std::uint64_t) {
+            if (progress) progress("", res.bytes_in);
+        });
         if (!v.ok) throw Error(Errc::Corrupt, "verify after write failed: " + v.problems.front());
 
         fs::rename(stage, final_dir);
@@ -349,10 +377,10 @@ CreateResult create(const Profile& p, const std::vector<vault::Recipient>& rs,
 }
 
 // ── verify ──────────────────────────────────────────────────────────────────
-VerifyResult verify_parts(const fs::path& dir) { return verify_named(dir, base_name(dir)); }
+VerifyResult verify_parts(const fs::path& dir, const Progress& progress) { return verify_named(dir, base_name(dir), progress); }
 
 namespace {
-VerifyResult verify_named(const fs::path& dir, const std::string& name) {
+VerifyResult verify_named(const fs::path& dir, const std::string& name, const Progress& progress) {
     VerifyResult r;
     ordered_json m;
     try { m = load_manifest(dir, name); }
@@ -362,7 +390,8 @@ VerifyResult verify_named(const fs::path& dir, const std::string& name) {
         std::error_code ec;
         if (!fs::exists(p, ec)) { r.ok = false; r.problems.push_back("missing " + file); return; }
         std::uint64_t got = 0;
-        const std::string h = sha256_file(p, &got);
+        const std::uint64_t base = r.bytes;
+        const std::string h = sha256_file(p, &got, [&](std::uint64_t n) { if (progress) progress("", base + n); });
         r.bytes += got;
         if (got != size) { r.ok = false; r.problems.push_back(file + ": size " + std::to_string(got) + ", expected " + std::to_string(size)); }
         else if (h != sha) { r.ok = false; r.problems.push_back(file + ": SHA-256 does not match"); }
@@ -420,7 +449,7 @@ VerifyResult verify_deep(const fs::path& dir, const std::vector<const vault::Ide
     const Index ix = read_index(dir, ids);
     Reader rd(dir, ids);
     std::size_t i = 0;
-    std::uint64_t bytes = 0, next = kProgressEvery;
+    std::uint64_t bytes = 0, next = kProgressEvery, next_tick = kTickEvery;
     archive_entry* e = nullptr;
     for (;;) {
         const int rc = archive_read_next_header(rd.a, &e);
@@ -442,7 +471,10 @@ VerifyResult verify_deep(const fs::path& dir, const std::vector<const vault::Ide
         size_t len;
         la_int64_t off;
         int drc;
-        while ((drc = archive_read_data_block(rd.a, &blk, &len, &off)) == ARCHIVE_OK) n += len;
+        while ((drc = archive_read_data_block(rd.a, &blk, &len, &off)) == ARCHIVE_OK) {
+            n += len;
+            if (progress && bytes + n >= next_tick) { progress("", bytes + n); next_tick = bytes + n + kTickEvery; }
+        }
         rd.check(drc, "reading " + p);
         if (t == 'f' && n != want.size) {
             r.ok = false;
@@ -450,6 +482,7 @@ VerifyResult verify_deep(const fs::path& dir, const std::vector<const vault::Ide
         }
         bytes += n;
         if (progress && bytes >= next) { progress("checked", bytes); next = bytes + kProgressEvery; }
+        else if (progress && (bytes >= next_tick || i % kTickEntries == 1)) { progress("", bytes); next_tick = bytes + kTickEvery; }
     }
     rd.drain();
     if (r.ok && i != ix.entries.size()) {
@@ -460,8 +493,10 @@ VerifyResult verify_deep(const fs::path& dir, const std::vector<const vault::Ide
 }
 
 // ── restore ─────────────────────────────────────────────────────────────────
-RestoreResult restore(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
-                      const fs::path& out, const std::vector<std::string>& only, const Progress& progress) {
+namespace {
+RestoreResult restore_impl(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
+                           const fs::path& out, const std::function<bool(const std::string&)>& wanted,
+                           const Progress& progress) {
     RestoreResult res;
     const std::string name = base_name(dir);
     const fs::path final_dir = out / name;
@@ -483,17 +518,12 @@ RestoreResult restore(const fs::path& dir, const std::vector<const vault::Identi
             if (part == "..") return false;
         return true;
     };
-    auto wanted = [&](const std::string& p) {
-        if (only.empty()) return true;
-        for (const auto& g : only)
-            if (fnmatch(g.c_str(), p.c_str(), 0) == 0 || p.rfind(g + "/", 0) == 0 || p == g) return true;
-        return false;
-    };
     try {
         Reader rd(dir, ids);
         archive_entry* e = nullptr;
-        std::uint64_t next = kProgressEvery;
+        std::uint64_t next = kProgressEvery, next_tick = kTickEvery, seen = 0;
         for (;;) {
+            if (progress && ++seen % kTickEntries == 1) progress("", res.bytes);
             const int rc = archive_read_next_header(rd.a, &e);
             if (rc == ARCHIVE_EOF) break;
             rd.check(rc, "reading tar header");
@@ -513,6 +543,7 @@ RestoreResult restore(const fs::path& dir, const std::vector<const vault::Identi
             while ((drc = archive_read_data_block(rd.a, &blk, &len, &off)) == ARCHIVE_OK) {
                 if (archive_write_data_block(disk.get(), blk, len, off) < ARCHIVE_WARN) la_fail(disk.get(), "writing " + p);
                 res.bytes += len;
+                if (progress && res.bytes >= next_tick) { progress("", res.bytes); next_tick = res.bytes + kTickEvery; }
             }
             rd.check(drc, "reading " + p);
             if (archive_write_finish_entry(disk.get()) < ARCHIVE_WARN) la_fail(disk.get(), "finishing " + p);
@@ -535,6 +566,85 @@ RestoreResult restore(const fs::path& dir, const std::vector<const vault::Identi
         res.complete = false;
     }
     return res;
+}
+}  // namespace
+
+RestoreResult restore(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
+                      const fs::path& out, const std::vector<std::string>& only, const Progress& progress) {
+    return restore_impl(dir, ids, out, [&](const std::string& p) {
+        if (only.empty()) return true;
+        for (const auto& g : only)
+            if (fnmatch(g.c_str(), p.c_str(), 0) == 0 || p.rfind(g + "/", 0) == 0 || p == g) return true;
+        return false;
+    }, progress);
+}
+
+RestoreResult restore_paths(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
+                            const fs::path& out, const std::vector<std::string>& paths, const Progress& progress) {
+    if (paths.empty()) throw Error(Errc::Io, "nothing chosen to restore");
+    std::set<std::string> want(paths.begin(), paths.end());
+    return restore_impl(dir, ids, out, [&](const std::string& p) {
+        // p itself, or any folder above it, was chosen.
+        for (std::string q = p;;) {
+            if (want.count(q)) return true;
+            const auto slash = q.rfind('/');
+            if (slash == std::string::npos) return false;
+            q.resize(slash);
+        }
+    }, progress);
+}
+
+// ── scan: what create() would gather, no file read ──────────────────────────
+namespace {
+void scan_walk(const Profile& p, const fs::path& abs, const fs::path& rel, Scan& s, const Progress& progress) {
+    struct stat st{};
+    if (::lstat(abs.c_str(), &st) != 0) return;            // create() will list it as not archived
+    if (progress && (s.files + s.dirs + s.links) % kTickEntries == 0) progress("", s.bytes);
+    if (S_ISREG(st.st_mode)) { ++s.files; s.bytes += static_cast<std::uint64_t>(st.st_size); return; }
+    if (S_ISLNK(st.st_mode)) { ++s.links; return; }
+    if (!S_ISDIR(st.st_mode)) return;
+    ++s.dirs;
+    std::error_code ec;
+    std::vector<fs::path> kids;
+    for (fs::directory_iterator it(abs, ec), end; !ec && it != end; it.increment(ec)) kids.push_back(it->path());
+    for (const auto& k : kids) {
+        const fs::path krel = rel / k.filename();
+        if (!p.excluded(krel)) scan_walk(p, k, krel, s, progress);
+    }
+}
+}  // namespace
+
+Scan scan(const Profile& p, const Progress& progress) {
+    Scan s;
+    for (const auto& src : p.sources) scan_walk(p, src, fs::path(), s, progress);
+    return s;
+}
+
+// ── the archives in an outbox ───────────────────────────────────────────────
+std::vector<SetInfo> list_sets(const fs::path& outbox) {
+    std::vector<SetInfo> v;
+    std::error_code ec;
+    for (fs::directory_iterator it(outbox, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec)) continue;
+        const std::string name = it->path().filename().string();
+        if (name.size() > 11 && name.ends_with(".incomplete")) continue;
+        const fs::path m = it->path() / (name + ".manifest.json");
+        if (!fs::exists(m, ec)) continue;
+        SetInfo si;
+        si.dir = it->path();
+        si.name = name;
+        try {
+            const auto j = load_manifest(it->path(), name);
+            si.created = j.at("created").get<std::string>();
+            si.total_size = j.at("total_size").get<std::uint64_t>();
+            si.parts = j.at("parts").size();
+        } catch (const std::exception& e) {
+            si.problem = e.what();
+        }
+        v.push_back(std::move(si));
+    }
+    std::sort(v.begin(), v.end(), [](const SetInfo& a, const SetInfo& b) { return a.name > b.name; });
+    return v;
 }
 
 }  // namespace samson::archive

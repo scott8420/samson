@@ -319,6 +319,92 @@ int main() {
         check("appended data: restore does not call it complete", !r2.complete, r2.error);
     }
 
+    // ── s006: what the window needs ─────────────────────────────────────────
+    std::cout << "\n-- scan, sets, exact restore, cancel (s006) --\n";
+    {
+        const fs::path out0 = T / "outbox";
+        const auto sc = ar::scan(p);
+        check("scan counts what create read", sc.files == 7 && sc.links == 1 && sc.bytes == 6 + big.size() + 200000 + 13 + 10 + 5000,
+              std::to_string(sc.files) + " files, " + std::to_string(sc.bytes) + " bytes");
+        int ticks = 0;
+        (void)ar::scan(p, [&](const std::string& w, std::uint64_t) { if (w.empty()) ++ticks; });
+        check("scan ticks", ticks >= 1);
+
+        // A leftover .incomplete with a manifest, and a folder with a broken one.
+        put(out0 / "junk.incomplete" / "junk.incomplete.manifest.json", "{}");
+        put(out0 / "broken" / "broken.manifest.json", "not json");
+        put(out0 / "not-an-archive" / "readme.txt", "x");
+        const auto sets = ar::list_sets(out0);
+        bool found = false, broken = false, inc = false, stray = false;
+        for (const auto& si : sets) {
+            if (si.name == "yearly-2026-10-11") found = si.problem.empty() && si.parts == res.parts.size() &&
+                                                    si.total_size == res.bytes_out && si.created == "2026-10-11";
+            if (si.name == "broken") broken = !si.problem.empty();
+            if (si.name == "junk.incomplete") inc = true;
+            if (si.name == "not-an-archive") stray = true;
+        }
+        check("list_sets: the archive, from its manifest", found);
+        check("list_sets: a broken manifest is listed with why", broken);
+        check("list_sets: never an .incomplete, never a plain folder", !inc && !stray);
+        fs::remove_all(out0 / "junk.incomplete");
+        fs::remove_all(out0 / "broken");
+        fs::remove_all(out0 / "not-an-archive");
+
+        // Literal names: "a[1].txt" is a name, not a pattern.
+        const fs::path lit = T / "src3" / "Lit";
+        put(lit / "a[1].txt", "bracket");
+        put(lit / "a1.txt", "plain");
+        put(lit / "dir" / "x", "in dir");
+        put(lit / "dirx" / "y", "in dirx");
+        ar::Profile lp;
+        lp.name = "lit";
+        lp.sources = {lit};
+        lp.outbox = T / "outbox-lit";
+        const auto lr = ar::create(lp, rs, "2026-10-12");
+        const auto rp = ar::restore_paths(lr.dir, {ka.get()}, T / "lit-out", {"Lit/a[1].txt", "Lit/dir"});
+        const fs::path L = T / "lit-out" / "lit-2026-10-12" / "Lit";
+        check("restore_paths: literal name and a whole folder", rp.complete && slurp(L / "a[1].txt") == "bracket" &&
+              slurp(L / "dir" / "x") == "in dir", rp.error);
+        check("restore_paths: no pattern match, no prefix match", !fs::exists(L / "a1.txt") && !fs::exists(L / "dirx"));
+        expect_err("restore_paths: nothing chosen refused", Errc::Io,
+                   [&] { (void)ar::restore_paths(lr.dir, {ka.get()}, T / "lit-out2", {}); });
+
+        // Cancel: a callback that throws Cancelled stops the run, cleanup as any failure.
+        auto stop = [](const std::string& w, std::uint64_t) {
+            if (w.empty()) throw v::Error(Errc::Cancelled, "cancelled");
+        };
+        lp.outbox = T / "outbox-cancel";
+        {
+            ar::Profile e = lp;
+            e.sources.clear();
+            expect_err("create: no folders refused", Errc::Io, [&] { (void)ar::create(e, rs, "2026-10-13"); });
+        }
+        expect_err("create: cancel stops it", Errc::Cancelled, [&] { (void)ar::create(lp, rs, "2026-10-13", stop); });
+        check("create: cancel leaves nothing", !fs::exists(lp.outbox / "lit-2026-10-13") &&
+              !fs::exists(lp.outbox / "lit-2026-10-13.incomplete"));
+        expect_err("deep verify: cancel stops it", Errc::Cancelled, [&] { (void)ar::verify_deep(res.dir, {ka.get()}, stop); });
+        // Restore checks between entries every 256 and every 32 MiB: a big
+        // file makes it tick inside the data.
+        const fs::path huge = T / "src4" / "Huge";
+        put(huge / "h.bin", rnd(40u << 20));
+        ar::Profile hp;
+        hp.name = "huge";
+        hp.sources = {huge};
+        hp.outbox = T / "outbox-huge";
+        hp.zstd_level = 1;
+        const auto hr = ar::create(hp, rs, "2026-10-12");
+        const auto rc = ar::restore(hr.dir, {ka.get()}, T / "huge-out", {}, stop);
+        check("restore: cancel stops it, partial kept as .INCOMPLETE", !rc.complete && rc.error == "cancelled" &&
+              rc.dir.filename() == "huge-2026-10-12.INCOMPLETE" && !fs::exists(T / "huge-out" / "huge-2026-10-12"), rc.error);
+        {
+            std::uint64_t ticks = 0, last = 0;
+            const auto vp = ar::verify_parts(hr.dir, [&](const std::string&, std::uint64_t n) { ++ticks; last = n; });
+            check("verify_parts: ticks as it hashes", vp.ok && ticks >= 1 && last <= vp.bytes,
+                  std::to_string(ticks) + " ticks, last " + std::to_string(last));
+            expect_err("verify_parts: cancel stops it", Errc::Cancelled, [&] { (void)ar::verify_parts(hr.dir, stop); });
+        }
+    }
+
     fs::remove_all(T);
     std::cout << "-----------------------------------------------\n"
               << g_pass << " pass / " << g_fail << " fail\n";

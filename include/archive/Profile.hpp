@@ -28,6 +28,7 @@ struct Profile {
     std::filesystem::path outbox;
     std::uint64_t part_size = 2ull << 30;   // 2 GiB
     int zstd_level = 3;
+    bool operator==(const Profile&) const = default;   // a whole-record undo step compares these
 
     static std::filesystem::path dir();                       // ~/.config/samson/archives
     static Profile load(const std::filesystem::path& p);

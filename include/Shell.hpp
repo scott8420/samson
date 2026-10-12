@@ -27,8 +27,14 @@
 //   Handlers -- what a click does (on_*).  src/Shell_handlers.cpp
 //   Helpers  -- unlock (PIN / paper), runs, repaints.  src/Shell_helpers.cpp
 //
-// Pages: Files (drop files; *.smsn open, everything else seals; one button)
-//        Keys  (the keyring, which YubiKeys are plugged in, test, lock)
+// Pages: Files   (drop files; *.smsn open, everything else seals; one button)
+//        Archive (the yearly archive: profiles, Create -- ArchivePage, s006)
+//        Check & Restore (the finished archives: verify, browse, restore --
+//                RestorePage + BrowseWindow, s006)
+//        Keys    (the keyring, which YubiKeys are plugged in, test, lock)
+//
+// Undo follows the page: Ctrl+Z on Files undoes the list, on Archive the
+// profile edits (each page has its own journal).
 //
 // Finding things
 //   "What happens when I press Seal?"   -> on_go -> start_run (helpers)
@@ -41,6 +47,8 @@ namespace samson {
 class AboutWindow;
 class ShortcutsDialog;
 class SecretDialog;
+class ArchivePage;
+class RestorePage;
 
 class Shell : public Gtk::ApplicationWindow {
 public:
@@ -55,6 +63,8 @@ private:
     void build_shell();                          // category: zone: window, header, sidebar + stack
     void build_files_page();                     // category: zone: the Files page
     void build_keys_page();                      // category: zone: the Keys page
+    void build_archive_page();                   // category: zone: the Archive page (ArchivePage)
+    void build_restore_page();                   // category: zone: Check & Restore (RestorePage)
     Glib::RefPtr<Gio::Menu> build_menu();        // category: zone: hamburger model
 
     // ── bindings ───────────────────────────────────────────────────────────
@@ -92,6 +102,7 @@ private:
     void update_actions();                       // category: helper: what can be pressed now
     void update_undo_ui();                       // category: helper: Undo / Redo labels + grey
     bool focus_is_text() const;                  // category: helper
+    bool on_archive_page() const;                // category: helper: Undo goes to its journal
     std::vector<std::string> selected_ids() const;   // category: helper
 
     // Titlebar.
@@ -146,6 +157,8 @@ private:
     core::Runner     m_runner;
     Glib::Dispatcher m_dispatch;
     bool             m_task_is_test = false;
+    // While a page's task runs, its events go to that page (Archive, Restore).
+    std::function<void(const core::RunEvent&)> m_sink;
     bool             m_opened_any = false;
     std::filesystem::path m_open_dir;
 
@@ -165,6 +178,8 @@ private:
     std::unique_ptr<AboutWindow>     m_about;
     std::unique_ptr<ShortcutsDialog> m_shortcuts;
     std::unique_ptr<SecretDialog>    m_secret;
+    std::unique_ptr<ArchivePage>     m_archive;
+    std::unique_ptr<RestorePage>     m_restore;
 };
 
 }  // namespace samson

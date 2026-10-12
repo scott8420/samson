@@ -380,6 +380,7 @@ std::string human(std::uint64_t n) {
 
 ar::Progress progress_line() {
     return [](const std::string& what, std::uint64_t n) {
+        if (what.empty()) return;   // a tick: for the window's bar, not the terminal
         std::cerr << "  " << what << (n ? "  (" + human(n) + ")" : std::string()) << "\n";
     };
 }
