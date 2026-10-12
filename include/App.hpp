@@ -16,8 +16,12 @@ protected:
     App();
     void on_activate() override;
     void on_startup() override;   // accelerators, driven from core::shortcut_registry()
+    // `samson FILE...` and Nautilus "Open With Samson": the files join the
+    // list of the running window (one instance -- GApplication forwards).
+    void on_open(const type_vec_files& files, const Glib::ustring& hint) override;
 
 private:
+    Shell* ensure_shell();
     Shell* m_shell = nullptr;   // owned by the application via add_window
 };
 

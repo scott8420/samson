@@ -14,7 +14,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 namespace samson::log {
 
-enum class Area { App, Shell, Registry, Recents, Io };
+// Keys and Jobs (s005): never a PIN, a code, a key or file contents --
+// labels, fingerprints, counts and error names only (RULES: crypto rules).
+enum class Area { App, Shell, Registry, Recents, Io, Keys, Jobs };
 
 // The logger for an area (may be null before init()/after shutdown -- callers
 // guard with `if (auto lg = log::get(area))`).

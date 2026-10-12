@@ -1,0 +1,540 @@
+#include "archive/Archive.hpp"
+#include "vault/Error.hpp"
+#include "vault/Seal.hpp"
+
+#include <json.hpp>
+
+#include <archive.h>
+#include <archive_entry.h>
+
+#include <fcntl.h>
+#include <fnmatch.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <sstream>
+
+namespace samson::archive {
+
+namespace fs = std::filesystem;
+using vault::Errc;
+using vault::Error;
+using nlohmann::ordered_json;
+
+namespace {
+
+constexpr std::uint64_t kProgressEvery = 256ull << 20;
+
+struct ArchiveFree      { void operator()(struct ::archive* a) const { archive_write_free(a); } };
+struct ReadArchiveFree  { void operator()(struct ::archive* a) const { archive_read_free(a); } };
+struct EntryFree        { void operator()(archive_entry* e) const { archive_entry_free(e); } };
+
+[[noreturn]] void la_fail(struct ::archive* a, const std::string& what) {
+    const char* s = a ? archive_error_string(a) : nullptr;
+    throw Error(Errc::Io, what + (s ? std::string(": ") + s : std::string()));
+}
+
+void write_file_sync(const fs::path& p, const std::string& data) {
+    const int fd = ::open(p.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) throw Error(Errc::Io, "cannot create " + p.filename().string());
+    std::size_t w = 0;
+    while (w < data.size()) {
+        const ssize_t r = ::write(fd, data.data() + w, data.size() - w);
+        if (r <= 0) { ::close(fd); throw Error(Errc::Io, "write failed on " + p.filename().string()); }
+        w += static_cast<std::size_t>(r);
+    }
+    const bool ok = ::fsync(fd) == 0;
+    ::close(fd);
+    if (!ok) throw Error(Errc::Io, "fsync failed on " + p.filename().string());
+}
+
+void fsync_dir(const fs::path& d) {
+    if (int fd = ::open(d.c_str(), O_RDONLY | O_DIRECTORY); fd >= 0) { ::fsync(fd); ::close(fd); }
+}
+
+std::string slurp(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) throw Error(Errc::Io, "cannot read " + p.filename().string());
+    return std::string(std::istreambuf_iterator<char>(f), {});
+}
+
+// ── create: the walk ────────────────────────────────────────────────────────
+struct Writer {
+    struct ::archive* a = nullptr;
+    vault::SealWriter* sw = nullptr;
+    std::exception_ptr err;            // a C callback cannot throw; park it here
+    const Profile* prof = nullptr;
+    const Progress* progress = nullptr;
+    CreateResult* res = nullptr;
+    ordered_json entries = ordered_json::array();
+    std::uint64_t next_report = kProgressEvery;
+
+    static la_ssize_t on_write(struct ::archive*, void* ctx, const void* buf, size_t n) {
+        auto* w = static_cast<Writer*>(ctx);
+        try { w->sw->write(static_cast<const std::uint8_t*>(buf), n); return static_cast<la_ssize_t>(n); }
+        catch (...) { w->err = std::current_exception(); return -1; }
+    }
+
+    void check(int rc, const std::string& what) {
+        if (err) std::rethrow_exception(err);
+        if (rc < ARCHIVE_WARN) la_fail(a, what);
+    }
+
+    void skip(const std::string& tar_path, const std::string& why) { res->skipped.push_back({tar_path, why}); }
+
+    void note(const std::string& tar_path, char type, const struct stat& st) {
+        entries.push_back({{"p", tar_path}, {"t", std::string(1, type)},
+                           {"s", type == 'f' ? static_cast<std::uint64_t>(st.st_size) : 0},
+                           {"m", static_cast<std::int64_t>(st.st_mtime)}});
+    }
+
+    void header(const std::string& tar_path, const struct stat& st, const char* link = nullptr) {
+        std::unique_ptr<archive_entry, EntryFree> e(archive_entry_new());
+        archive_entry_copy_stat(e.get(), &st);
+        archive_entry_set_pathname(e.get(), tar_path.c_str());
+        if (link) archive_entry_set_symlink(e.get(), link);
+        check(archive_write_header(a, e.get()), "tar header for " + tar_path);
+    }
+
+    void file(const fs::path& abs, const std::string& tar_path, struct stat st) {
+        const int fd = ::open(abs.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) { skip(tar_path, std::string("cannot read: ") + std::strerror(errno)); return; }
+        struct stat st2{};
+        if (::fstat(fd, &st2) == 0) st = st2;   // describe what we actually opened
+        header(tar_path, st);
+        std::vector<char> buf(1 << 16);
+        std::uint64_t left = static_cast<std::uint64_t>(st.st_size), got_total = 0;
+        while (left) {
+            const ssize_t r = ::read(fd, buf.data(), std::min<std::uint64_t>(buf.size(), left));
+            // A bad sector or a file that shrank: keep what was read, let
+            // libarchive zero-pad the rest, and say so in the index. One
+            // unreadable file must not sink the whole yearly archive.
+            if (r < 0) { skip(tar_path, std::string("read error after ") + std::to_string(got_total) + " bytes (" + std::strerror(errno) + "); rest zero-padded"); left = 0; break; }
+            if (r == 0) break;
+            const la_ssize_t w = archive_write_data(a, buf.data(), static_cast<size_t>(r));
+            if (err) { ::close(fd); std::rethrow_exception(err); }
+            if (w < 0) { ::close(fd); la_fail(a, "writing " + tar_path); }
+            left -= static_cast<std::uint64_t>(r);
+            got_total += static_cast<std::uint64_t>(r);
+        }
+        ::close(fd);
+        if (left) skip(tar_path, "file shrank while being read; archived copy is zero-padded");
+        res->bytes_in += got_total;
+        ++res->files;
+        note(tar_path, 'f', st);
+        if (progress && *progress && res->bytes_in >= next_report) {
+            (*progress)("read", res->bytes_in);
+            next_report = res->bytes_in + kProgressEvery;
+        }
+    }
+
+    void walk(const fs::path& abs, const std::string& tar_path, const fs::path& rel) {
+        struct stat st{};
+        if (::lstat(abs.c_str(), &st) != 0) { skip(tar_path, std::string("cannot stat: ") + std::strerror(errno)); return; }
+        if (S_ISREG(st.st_mode)) { file(abs, tar_path, st); return; }
+        if (S_ISLNK(st.st_mode)) {
+            std::vector<char> t(PATH_MAX + 1);
+            const ssize_t n = ::readlink(abs.c_str(), t.data(), PATH_MAX);
+            if (n < 0) { skip(tar_path, "cannot read link"); return; }
+            t[static_cast<std::size_t>(n)] = '\0';
+            header(tar_path, st, t.data());
+            ++res->links;
+            note(tar_path, 'l', st);
+            return;
+        }
+        if (!S_ISDIR(st.st_mode)) { skip(tar_path, "special file (device, socket or pipe)"); return; }
+
+        header(tar_path, st);
+        ++res->dirs;
+        note(tar_path, 'd', st);
+        std::error_code ec;
+        std::vector<fs::path> kids;
+        for (fs::directory_iterator it(abs, ec), end; !ec && it != end; it.increment(ec)) kids.push_back(it->path());
+        if (ec) { skip(tar_path + "/", "cannot list folder: " + ec.message()); }
+        std::sort(kids.begin(), kids.end());
+        for (const auto& k : kids) {
+            const fs::path krel = rel / k.filename();
+            if (prof->excluded(krel)) continue;
+            walk(k, tar_path + "/" + k.filename().string(), krel);
+        }
+    }
+};
+
+// ── reading the parts back ──────────────────────────────────────────────────
+ordered_json load_manifest(const fs::path& dir, const std::string& name) {
+    const fs::path m = dir / (name + ".manifest.json");
+    try { return ordered_json::parse(slurp(m)); }
+    catch (const Error&) { throw; }
+    catch (const std::exception& e) { throw Error(Errc::BadHeader, "manifest unreadable: " + std::string(e.what())); }
+}
+
+std::vector<fs::path> part_paths(const fs::path& dir, const ordered_json& m) {
+    std::vector<fs::path> v;
+    for (const auto& p : m.at("parts")) v.push_back(dir / p.at("file").get<std::string>());
+    return v;
+}
+
+// tar.zst stream from the sealed parts: PartSource -> OpenReader -> libarchive.
+struct Reader {
+    PartSource src;
+    std::istream in;
+    vault::OpenReader open;
+    std::vector<std::uint8_t> buf = std::vector<std::uint8_t>(1 << 16);
+    std::exception_ptr err;
+    struct ::archive* a = nullptr;
+
+    Reader(const fs::path& dir, const std::vector<const vault::Identity*>& ids)
+        : src(part_paths(dir, load_manifest(dir, base_name(dir)))), in(&src), open(in, ids) {
+        a = archive_read_new();
+        archive_read_support_filter_zstd(a);
+        archive_read_support_format_tar(a);
+        if (archive_read_open(a, this, nullptr, &Reader::on_read, nullptr) != ARCHIVE_OK) {
+            if (err) std::rethrow_exception(err);
+            la_fail(a, "opening the archive stream");
+        }
+    }
+    ~Reader() { if (a) archive_read_free(a); }
+
+    static la_ssize_t on_read(struct ::archive*, void* ctx, const void** out) {
+        auto* r = static_cast<Reader*>(ctx);
+        try {
+            const std::size_t n = r->open.read(r->buf.data(), r->buf.size());
+            *out = r->buf.data();
+            return static_cast<la_ssize_t>(n);
+        } catch (...) { r->err = std::current_exception(); return -1; }
+    }
+    void check(int rc, const std::string& what) {
+        if (err) std::rethrow_exception(err);
+        if (rc < ARCHIVE_WARN) la_fail(a, what);
+    }
+    // libarchive may stop before the sealed stream's last chunk; read it to
+    // the end so truncation and trailing data are still caught.
+    void drain() {
+        if (err) std::rethrow_exception(err);
+        while (open.read(buf.data(), buf.size())) {}
+    }
+};
+
+}  // namespace
+
+std::string base_name(const fs::path& dir) {
+    fs::path d = dir.lexically_normal();
+    if (d.filename().empty()) d = d.parent_path();
+    return d.filename().string();
+}
+
+namespace {
+// `name` is explicit because create() verifies inside name.incomplete/.
+VerifyResult verify_named(const fs::path& dir, const std::string& name);
+}  // namespace
+
+// ── create ──────────────────────────────────────────────────────────────────
+CreateResult create(const Profile& p, const std::vector<vault::Recipient>& rs,
+                    const std::string& date, const Progress& progress) {
+    vault::check_policy(rs);
+    CreateResult res;
+    res.name = p.name + "-" + date;
+    const fs::path final_dir = p.outbox / res.name;
+    const fs::path stage = p.outbox / (res.name + ".incomplete");
+    if (fs::exists(final_dir)) throw Error(Errc::Io, "archive already exists: " + final_dir.string());
+
+    // Top-level names inside the tar: each source's own folder name.
+    std::vector<std::pair<fs::path, std::string>> tops;
+    for (const auto& s : p.sources) {
+        std::error_code ec;
+        if (!fs::exists(s, ec)) throw Error(Errc::Io, "source does not exist: " + s.string());
+        const std::string top = base_name(s);
+        for (const auto& t : tops)
+            if (t.second == top) throw Error(Errc::BadHeader, "two sources are both named \"" + top + "\"");
+        tops.emplace_back(s, top);
+    }
+
+    fs::create_directories(p.outbox);
+    if (fs::exists(stage)) {
+        // Only ever sealed bytes from an interrupted run; never an archive.
+        if (progress) progress("removing leftover " + stage.filename().string(), 0);
+        fs::remove_all(stage);
+    }
+    fs::create_directory(stage);
+    fs::permissions(stage, fs::perms::owner_all, fs::perm_options::replace);
+
+    try {
+        PartSink sink(stage, res.name, p.part_size);
+        std::ostream os(&sink);
+        vault::SealWriter sw(os, rs);
+
+        Writer w;
+        w.sw = &sw;
+        w.prof = &p;
+        w.progress = &progress;
+        w.res = &res;
+        std::unique_ptr<struct ::archive, ArchiveFree> a(archive_write_new());
+        w.a = a.get();
+        w.check(archive_write_set_format_pax_restricted(w.a), "tar format");
+        w.check(archive_write_add_filter_zstd(w.a), "zstd filter");
+        w.check(archive_write_set_filter_option(w.a, "zstd", "compression-level",
+                                                std::to_string(p.zstd_level).c_str()), "zstd level");
+        // Without this libarchive pads the COMPRESSED output to 10 KiB with
+        // zeros, and zstd readers reject the zeros after the frame.
+        w.check(archive_write_set_bytes_in_last_block(w.a, 1), "block padding");
+        w.check(archive_write_open2(w.a, &w, nullptr, &Writer::on_write, nullptr, nullptr), "open archive");
+        for (const auto& [src, top] : tops) {
+            if (progress) progress("gathering " + src.string(), res.bytes_in);
+            w.walk(src, top, fs::path());
+        }
+        w.check(archive_write_close(w.a), "closing archive");
+        sw.finish();
+        res.parts = sink.finish();
+        res.bytes_out = sink.total();
+
+        // The listing, sealed to the same keys.
+        ordered_json idx;
+        idx["v"] = 1;
+        idx["archive"] = res.name;
+        idx["created"] = date;
+        idx["counts"] = {{"files", res.files}, {"dirs", res.dirs}, {"links", res.links}, {"bytes", res.bytes_in}};
+        idx["entries"] = std::move(w.entries);
+        idx["skipped"] = ordered_json::array();
+        for (const auto& s : res.skipped) idx["skipped"].push_back({{"p", s.path}, {"why", s.why}});
+        std::istringstream iin(idx.dump());
+        std::ostringstream iout;
+        vault::seal_stream(iin, iout, rs);
+        const std::string index_file = res.name + ".index.smsn";
+        write_file_sync(stage / index_file, iout.str());
+
+        // The manifest: clear, so the parts can be checked with no key.
+        ordered_json m;
+        m["v"] = 1;
+        m["archive"] = res.name;
+        m["created"] = date;
+        m["format"] = "samson/1";
+        m["contents"] = "one tar (pax) archive, zstd-compressed, sealed as a single Samson v1 "
+                        "stream (FORMAT.md), split into parts";
+        m["without_samson"] = "cat " + res.name + ".smsn.* > " + res.name + ".smsn; "
+                              "python3 reference_open.py --paper " + res.name + ".smsn " + res.name + ".tar.zst; "
+                              "tar --zstd -xf " + res.name + ".tar.zst";
+        m["part_size"] = p.part_size;
+        m["total_size"] = res.bytes_out;
+        m["parts"] = ordered_json::array();
+        for (const auto& pi : res.parts) m["parts"].push_back({{"file", pi.file}, {"size", pi.size}, {"sha256", pi.sha256}});
+        std::uint64_t isz = 0;
+        m["index"] = {{"file", index_file}, {"sha256", sha256_file(stage / index_file, &isz)}};
+        m["index"]["size"] = isz;
+        m["sealed_to"] = ordered_json::array();
+        for (const auto& r : rs)
+            m["sealed_to"].push_back({{"type", vault::stanza_type(r.kind)}, {"fp", r.key.fingerprint_hex()}, {"label", r.label}});
+        write_file_sync(stage / (res.name + ".manifest.json"), m.dump(2) + "\n");
+        fsync_dir(stage);
+
+        // Re-read every byte from disk before calling it an archive.
+        if (progress) progress("verifying parts", res.bytes_in);
+        const VerifyResult v = verify_named(stage, res.name);
+        if (!v.ok) throw Error(Errc::Corrupt, "verify after write failed: " + v.problems.front());
+
+        fs::rename(stage, final_dir);
+        fsync_dir(p.outbox);
+        res.dir = final_dir;
+        return res;
+    } catch (...) {
+        std::error_code ec;
+        fs::remove_all(stage, ec);
+        throw;
+    }
+}
+
+// ── verify ──────────────────────────────────────────────────────────────────
+VerifyResult verify_parts(const fs::path& dir) { return verify_named(dir, base_name(dir)); }
+
+namespace {
+VerifyResult verify_named(const fs::path& dir, const std::string& name) {
+    VerifyResult r;
+    ordered_json m;
+    try { m = load_manifest(dir, name); }
+    catch (const Error& e) { r.ok = false; r.problems.push_back(e.what()); return r; }
+    auto check_one = [&](const std::string& file, std::uint64_t size, const std::string& sha) {
+        const fs::path p = dir / file;
+        std::error_code ec;
+        if (!fs::exists(p, ec)) { r.ok = false; r.problems.push_back("missing " + file); return; }
+        std::uint64_t got = 0;
+        const std::string h = sha256_file(p, &got);
+        r.bytes += got;
+        if (got != size) { r.ok = false; r.problems.push_back(file + ": size " + std::to_string(got) + ", expected " + std::to_string(size)); }
+        else if (h != sha) { r.ok = false; r.problems.push_back(file + ": SHA-256 does not match"); }
+    };
+    try {
+        for (const auto& p : m.at("parts"))
+            check_one(p.at("file").get<std::string>(), p.at("size").get<std::uint64_t>(), p.at("sha256").get<std::string>());
+        const auto& ix = m.at("index");
+        check_one(ix.at("file").get<std::string>(), ix.at("size").get<std::uint64_t>(), ix.at("sha256").get<std::string>());
+    } catch (const nlohmann::json::exception& e) {
+        r.ok = false;
+        r.problems.push_back(std::string("manifest malformed: ") + e.what());
+    }
+    return r;
+}
+}  // namespace
+
+Index read_index(const fs::path& dir, const std::vector<const vault::Identity*>& ids) {
+    const std::string name = base_name(dir);
+    std::ifstream f(dir / (name + ".index.smsn"), std::ios::binary);
+    if (!f) throw Error(Errc::Io, "index missing in " + dir.string());
+    std::ostringstream out;
+    vault::open_stream(f, out, ids);
+    Index ix;
+    auto j = ordered_json::parse(out.str());
+    ix.archive = j.at("archive").get<std::string>();
+    ix.created = j.at("created").get<std::string>();
+    for (const auto& e : j.at("entries"))
+        ix.entries.push_back({e.at("p").get<std::string>(), e.at("t").get<std::string>()[0],
+                              e.at("s").get<std::uint64_t>(), e.at("m").get<std::int64_t>()});
+    for (const auto& s : j.at("skipped")) ix.skipped.push_back({s.at("p").get<std::string>(), s.at("why").get<std::string>()});
+    return ix;
+}
+
+namespace {
+char entry_type(archive_entry* e) {
+    switch (archive_entry_filetype(e)) {
+        case AE_IFREG: return 'f';
+        case AE_IFDIR: return 'd';
+        case AE_IFLNK: return 'l';
+        default:       return '?';
+    }
+}
+std::string entry_path(archive_entry* e) {
+    std::string p = archive_entry_pathname(e);
+    if (!p.empty() && p.back() == '/') p.pop_back();   // libarchive adds '/' to dirs
+    return p;
+}
+}  // namespace
+
+VerifyResult verify_deep(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
+                         const Progress& progress) {
+    VerifyResult r = verify_parts(dir);
+    if (!r.ok) return r;
+    const Index ix = read_index(dir, ids);
+    Reader rd(dir, ids);
+    std::size_t i = 0;
+    std::uint64_t bytes = 0, next = kProgressEvery;
+    archive_entry* e = nullptr;
+    for (;;) {
+        const int rc = archive_read_next_header(rd.a, &e);
+        if (rc == ARCHIVE_EOF) break;
+        rd.check(rc, "reading tar header");
+        const std::string p = entry_path(e);
+        const char t = entry_type(e);
+        if (i >= ix.entries.size()) { r.ok = false; r.problems.push_back("entry not in the index: " + p); break; }
+        const auto& want = ix.entries[i++];
+        if (want.path != p || want.type != t) {
+            r.ok = false;
+            r.problems.push_back("entry " + std::to_string(i) + ": " + p + " where the index has " + want.path);
+            break;
+        }
+        // Read (not skip) the data: decompress every byte; each sealed chunk
+        // authenticates as it is pulled.
+        std::uint64_t n = 0;
+        const void* blk;
+        size_t len;
+        la_int64_t off;
+        int drc;
+        while ((drc = archive_read_data_block(rd.a, &blk, &len, &off)) == ARCHIVE_OK) n += len;
+        rd.check(drc, "reading " + p);
+        if (t == 'f' && n != want.size) {
+            r.ok = false;
+            r.problems.push_back(p + ": " + std::to_string(n) + " bytes, index says " + std::to_string(want.size));
+        }
+        bytes += n;
+        if (progress && bytes >= next) { progress("checked", bytes); next = bytes + kProgressEvery; }
+    }
+    rd.drain();
+    if (r.ok && i != ix.entries.size()) {
+        r.ok = false;
+        r.problems.push_back("archive has " + std::to_string(i) + " entries, index has " + std::to_string(ix.entries.size()));
+    }
+    return r;
+}
+
+// ── restore ─────────────────────────────────────────────────────────────────
+RestoreResult restore(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
+                      const fs::path& out, const std::vector<std::string>& only, const Progress& progress) {
+    RestoreResult res;
+    const std::string name = base_name(dir);
+    const fs::path final_dir = out / name;
+    const fs::path stage = out / (name + ".incomplete");
+    if (fs::exists(final_dir)) throw Error(Errc::Io, "already restored: " + final_dir.string());
+    if (fs::exists(stage)) throw Error(Errc::Io, "a previous restore left " + stage.string() + " -- move it away first");
+    fs::create_directories(stage);
+    fs::permissions(stage, fs::perms::owner_all, fs::perm_options::replace);
+
+    std::unique_ptr<struct ::archive, ArchiveFree> disk(archive_write_disk_new());
+    // NOABSOLUTEPATHS is not set because WE make every path absolute (the
+    // restore folder + the entry); the entry itself is checked below.
+    archive_write_disk_set_options(disk.get(), ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM |
+                                                   ARCHIVE_EXTRACT_SECURE_NODOTDOT |
+                                                   ARCHIVE_EXTRACT_SECURE_SYMLINKS);
+    auto safe = [](const std::string& p) {
+        if (p.empty() || p[0] == '/') return false;
+        for (const auto& part : fs::path(p))
+            if (part == "..") return false;
+        return true;
+    };
+    auto wanted = [&](const std::string& p) {
+        if (only.empty()) return true;
+        for (const auto& g : only)
+            if (fnmatch(g.c_str(), p.c_str(), 0) == 0 || p.rfind(g + "/", 0) == 0 || p == g) return true;
+        return false;
+    };
+    try {
+        Reader rd(dir, ids);
+        archive_entry* e = nullptr;
+        std::uint64_t next = kProgressEvery;
+        for (;;) {
+            const int rc = archive_read_next_header(rd.a, &e);
+            if (rc == ARCHIVE_EOF) break;
+            rd.check(rc, "reading tar header");
+            const std::string p = entry_path(e);
+            if (!safe(p)) throw Error(Errc::Corrupt, "unsafe path in archive: " + p);
+            if (!wanted(p)) {
+                rd.check(archive_read_data_skip(rd.a), "skipping " + p);
+                continue;
+            }
+            const std::string dest = (stage / p).string();
+            archive_entry_set_pathname(e, dest.c_str());
+            if (archive_write_header(disk.get(), e) < ARCHIVE_WARN) la_fail(disk.get(), "restoring " + p);
+            const void* blk;
+            size_t len;
+            la_int64_t off;
+            int drc;
+            while ((drc = archive_read_data_block(rd.a, &blk, &len, &off)) == ARCHIVE_OK) {
+                if (archive_write_data_block(disk.get(), blk, len, off) < ARCHIVE_WARN) la_fail(disk.get(), "writing " + p);
+                res.bytes += len;
+            }
+            rd.check(drc, "reading " + p);
+            if (archive_write_finish_entry(disk.get()) < ARCHIVE_WARN) la_fail(disk.get(), "finishing " + p);
+            if (entry_type(e) == 'f') ++res.files;
+            if (progress && res.bytes >= next) { progress("restored", res.bytes); next = res.bytes + kProgressEvery; }
+        }
+        rd.drain();
+        archive_write_close(disk.get());
+        fs::rename(stage, final_dir);
+        res.dir = final_dir;
+        res.complete = true;
+    } catch (const std::exception& ex) {
+        archive_write_close(disk.get());
+        res.error = ex.what();
+        fs::path kept = out / (name + ".INCOMPLETE");
+        for (int k = 2; fs::exists(kept); ++k) kept = out / (name + ".INCOMPLETE-" + std::to_string(k));
+        std::error_code ec;
+        fs::rename(stage, kept, ec);
+        res.dir = ec ? stage : kept;
+        res.complete = false;
+    }
+    return res;
+}
+
+}  // namespace samson::archive

@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "note": "TEST KEYS ONLY. Never regenerate: these prove old files still open.",
+  "plaintext_rule": "byte i = (i * 31 + 7) mod 251",
+  "keys": [
+    {
+      "file": "test-piv-a.pem",
+      "type": "piv-p256",
+      "fp": "a04eaa4623f0a749"
+    },
+    {
+      "file": "test-piv-b.pem",
+      "type": "piv-p256",
+      "fp": "2415a387bbd5cc3d"
+    },
+    {
+      "file": "test-recovery.pem",
+      "type": "recovery-p256",
+      "fp": "934fac242fcfa6b5"
+    }
+  ],
+  "vectors": [
+    {
+      "file": "v1_0.smsn",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "v1_5.smsn",
+      "size": 5,
+      "sha256": "a7fed79902b79407088f9cc6584f7506f82d8be43dc419ff5ab1969dfdd245f5"
+    },
+    {
+      "file": "v1_65536.smsn",
+      "size": 65536,
+      "sha256": "c2a19b29e9a734066ffb748d00176ca95e52545a0b0afe9e73f085740aeb97f8"
+    },
+    {
+      "file": "v1_65537.smsn",
+      "size": 65537,
+      "sha256": "186ecbca9e96dd4161bddd2a1b83578f69841c33036c83244c72e9d7ee1fd058"
+    },
+    {
+      "file": "v1_196608.smsn",
+      "size": 196608,
+      "sha256": "084bc66093e88385caacac5676ce1be14ba1e8930456eac1062ecc820071b237"
+    }
+  ]
+}

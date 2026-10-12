@@ -1,9 +1,18 @@
-# samson_vault (M1-M3)
+# samson_vault
 
-The crypto library. GTK-free by build graph: links OpenSSL and nothing
-from gtkmm. Headers go in `include/vault/`.
+The crypto library. GTK-free and spdlog-free by build graph: OpenSSL 3 is
+its only dependency. Spec: `docs/FORMAT.md`. Headers: `include/vault/`.
 
-Planned units: `Format` (header, stanzas, MAC), `Stream` (chunked
-AES-256-GCM seal/open), `Recipient` (P-256 software key in M1,
-PIV via pkcs11-provider in M2, recovery key), `Archive` (tar | zstd |
-seal | split, manifest, verify).
+| Unit | What |
+|---|---|
+| `Bytes` | `Bytes`, self-wiping `Secret`, strict base64, hex |
+| `Error` | `vault::Error` + `Errc` (one code per failure mode) |
+| `Crypto` | EVP wrappers: random, HKDF, HMAC, SHA-256, AES-256-GCM |
+| `Keys` | `PublicKey` (SEC1, fingerprint), `Identity` (ECDH), `SoftwareKey` |
+| `Format` | header JSON write / strict parse, constants mirroring FORMAT.md |
+| `Seal` | policy, seal/open streams, fail-closed file helpers, `inspect` |
+| `Pkcs11` | libykcs11 via dlopen: tokens, public keys, `TokenIdentity` (ECDH on the YubiKey) |
+| `Recovery` | the paper code: 56 chars, checksum, forgiving reader |
+| `Keyring` | the three public keys, `~/.config/samson/keyring.json` |
+
+M3 adds `Archive`.

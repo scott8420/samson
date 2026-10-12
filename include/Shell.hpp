@@ -1,141 +1,170 @@
 #pragma once
 #include "widgets/Widgets.hpp"
-#include "core/Stones.hpp"   // s046: the undo stone's demo model + journal
+#include "core/Files.hpp"
+#include "core/Runner.hpp"
+#include "vault/Keyring.hpp"
+#include "vault/Pkcs11.hpp"
 
 #include <gtkmm/applicationwindow.h>
 #include <giomm/menu.h>
 #include <giomm/simpleaction.h>
+#include <glibmm/dispatcher.h>
 
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Shell -- the app window, AND the split-class exemplar.
+// Shell -- Samson's window. Split by CATEGORY across TUs (Cairn's split
+// class; the header is the index -- each method's tag names its file).
 //
-// This class is split across multiple TUs by CATEGORY OF CODE, not by feature
-// (CANON: "vocabulary first, file layout second" + "the header is the index").
-// The split costs ~nothing while the parts are small; retrofitting it after a
-// class grows to thousands of lines is a multi-session migration, so the
-// structure is installed on day one. The header below IS the index -- every
-// method carries a trailing `// category: ...` tag naming the file its body
-// lives in. Read the tag, open that file.
+//   Zones    -- the window, the Files page, the Keys page, the menu.
+//               src/Shell_zones.cpp
+//   Bindings -- actions, keys (Ctrl+Z, Delete), drag-and-drop.
+//               src/Shell_bindings.cpp
+//   Handlers -- what a click does (on_*).  src/Shell_handlers.cpp
+//   Helpers  -- unlock (PIN / paper), runs, repaints.  src/Shell_helpers.cpp
 //
-// Vocabulary
-// ----------
-//   Zones    -- construction of named regions: the window frame, header,
-//               sidebar+stack, the pattern pages, the menu model.
-//               File: src/Shell_zones.cpp
-//   Bindings -- what's wired to what: Gio actions, the recents action group,
-//               accelerators.  File: src/Shell_bindings.cpp
-//   Handlers -- slot bodies (on_*): what a user action actually does.
-//               File: src/Shell_handlers.cpp
-//   Helpers  -- reusable sync/orchestration called from zones/bindings/handlers.
-//               File: src/Shell_helpers.cpp
-//   Glue     -- what stays in Shell.cpp: the ctor + build_ui() (the ordered
-//               construct -> name/register -> bind pass).
+// Pages: Files (drop files; *.smsn open, everything else seals; one button)
+//        Keys  (the keyring, which YubiKeys are plugged in, test, lock)
 //
 // Finding things
-// --------------
-//   "Where is the window built?"        -> Shell_zones.cpp    (build_shell)
-//   "Where are actions registered?"     -> Shell_bindings.cpp (bind_actions)
-//   "What does 'Dump registry' do?"     -> Shell_handlers.cpp (on_dump_registry)
-//   "Where does the recents list sync?" -> Shell_helpers.cpp  (note_recent / rebuild_*)
-//   "Where does Ctrl+Z go?"             -> Shell_bindings.cpp (the window's undo keys)
-//                                          + Shell_handlers.cpp (on_undo / on_redo)
+//   "What happens when I press Seal?"   -> on_go -> start_run (helpers)
+//   "Where is the PIN asked?"           -> unlock -> ask_pin (helpers)
+//   "Where do run results arrive?"      -> on_run_events (helpers)
+//   "Where does Ctrl+Z go?"             -> bind_actions (window keys) -> on_undo
 // ─────────────────────────────────────────────────────────────────────────────
 namespace samson {
 
 class AboutWindow;
 class ShortcutsDialog;
+class SecretDialog;
 
 class Shell : public Gtk::ApplicationWindow {
 public:
     Shell();
     ~Shell() override;
 
-    void build_ui();                             // category: glue
+    void build_ui();                                       // category: glue
+    void add_paths(const std::vector<std::string>& paths); // category: handler: files from the command line / Nautilus
 
 private:
     // ── zones ──────────────────────────────────────────────────────────────
-    void build_shell();                          // category: zone: window + sidebar + stack
-    void build_pages();                          // category: zone: the pattern pages
+    void build_shell();                          // category: zone: window, header, sidebar + stack
+    void build_files_page();                     // category: zone: the Files page
+    void build_keys_page();                      // category: zone: the Keys page
     Glib::RefPtr<Gio::Menu> build_menu();        // category: zone: hamburger model
 
     // ── bindings ───────────────────────────────────────────────────────────
-    void bind_actions();                         // category: bindings: actions + recents group
+    void bind_actions();                         // category: bindings: actions, keys, drop target
 
     // ── handlers ───────────────────────────────────────────────────────────
-    void on_pick_folder();                       // category: handler: folder chooser -> remember it
-    void on_recent_open(const std::string& p);   // category: handler: open a recent (parameterised)
-    void on_recent_clear();                      // category: handler: empty the recents list
-    void on_dump_registry();                     // category: handler: print the live widget tree
-    void on_about();                             // category: handler: open the About window (dialog-lifetime exemplar)
-    void on_shortcuts();   // handler: open the keyboard reference (renders from core::shortcut_registry)
-    // s046 -- the undo stone. Every verb on the Undo page goes through the
-    // journal (core/Undo.hpp); nothing on it writes the model any other way.
-    void on_undo();                              // category: handler: Ctrl+Z / menu / button
-    void on_redo();                              // category: handler: Ctrl+Shift+Z, Ctrl+Y / menu / button
-    void on_stone_add();                         // category: handler: a new stone below the selection
-    void on_stone_delete();                      // category: handler: delete; the neighbour takes the selection
-    void on_stone_up();                          // category: handler: swap with the one above
-    void on_stone_down();                        // category: handler: swap with the one below
-    void on_stone_rename();                      // category: handler: the name field, on Enter / leaving it
-    void on_stone_size();                        // category: handler: the slider (keys merge; a drag is one step)
+    void on_add_files();                         // category: handler: file chooser (several)
+    void on_remove();                            // category: handler: remove the selected rows
+    void on_clear();                             // category: handler: empty the list
+    void on_go();                                // category: handler: Seal / Open what is listed
+    void on_cancel();                            // category: handler: stop after the current file
+    void on_show_opened();                       // category: handler: the open folder in Files
+    void on_lock();                              // category: handler: forget the unlocked key
+    void on_refresh_keys();                      // category: handler: re-read keyring + tokens
+    void on_test_keys();                         // category: handler: seal + open a test with the key
+    void on_undo();                              // category: handler
+    void on_redo();                              // category: handler
+    void on_about();                             // category: handler
+    void on_shortcuts();                         // category: handler
+    void on_dump_registry();                     // category: handler
 
     // ── helpers ────────────────────────────────────────────────────────────
-    void note_recent(const std::string& path);   // category: helper: push onto the list + persist
-    void rebuild_recents_menu();                  // category: helper: repaint the submenu
-    void rebuild_recents_page();                  // category: helper: repaint the live list page
-    std::string recents_file() const;             // category: helper: the XDG path (UI-side resolution)
-    void build_undo_page();                       // category: zone: the Undo page (s046)
-    void queue_stones_repaint();                  // category: helper: one repaint per idle, after the writes
-    void repaint_stones();                        // category: helper: the list + the detail fields from the model
-    void select_stone(const std::string& id, bool keys);   // category: helper: select (+ keyboard) after a repaint
-    void update_undo_ui();                        // category: helper: Undo / Redo say what they would do, grey when nothing
-    bool focus_is_text() const;                   // category: helper: the keyboard is in a text box (its own Ctrl+Z)
+    void load_keys();                            // category: helper: keyring + module, errors to the Keys page
+    void unlock(std::function<void()> then);     // category: helper: a YubiKey (PIN) or the paper code
+    void ask_pin(const vault::KeyEntry& e, const vault::pkcs11::Token& t, std::function<void()> then);  // category: helper
+    void ask_paper(std::function<void()> then);  // category: helper
+    void no_yubikey(std::function<void()> then); // category: helper: plug one in, or use paper
+    void start_run();                            // category: helper: hand the list to the Runner
+    void on_run_events();                        // category: helper: the Dispatcher's slot
+    void banner(const std::string& text, const char* css);   // category: helper: the line above the list
+    void alert(const std::string& msg, const std::string& detail);   // category: helper: a modal refusal
+    void queue_repaint();                        // category: helper: one repaint per idle
+    void repaint_files();                        // category: helper: the list from the model + row states
+    void repaint_keys();                         // category: helper: the Keys page from the keyring
+    void update_actions();                       // category: helper: what can be pressed now
+    void update_undo_ui();                       // category: helper: Undo / Redo labels + grey
+    bool focus_is_text() const;                  // category: helper
+    std::vector<std::string> selected_ids() const;   // category: helper
 
-    // Titlebar: brand logo (start) + hamburger (end).
-    widgets::Button     m_logo_button;   // frameless brand mark; opens About
+    // Titlebar.
+    widgets::Button     m_logo_button;
+    widgets::Button     m_lock_button;     // shown while a key is unlocked
     widgets::MenuButton m_menu_button;
 
-    // Body: sidebar | stack (each pattern is a stack page).
-    widgets::Box          m_body;      // horizontal
+    // Body.
+    widgets::Box          m_body;
     widgets::StackSidebar m_sidebar;
     widgets::Stack        m_stack;
 
-    // The recents "live page": a label + a scrolling list rebuilt on change.
-    widgets::Box            m_recents_page;   // vertical
-    widgets::ScrolledWindow m_recents_scroll;
-    widgets::ListBox        m_recents_list;
+    // Files page.
+    widgets::Box            m_files_page;
+    widgets::Box            m_banner;
+    widgets::Label          m_banner_text;
+    widgets::Label          m_drop_hint;
+    widgets::ScrolledWindow m_files_scroll;
+    widgets::ListBox        m_files_list;
+    widgets::Button         m_add_button;
+    widgets::Button         m_remove_button;
+    widgets::Button         m_clear_button;
+    widgets::Button         m_show_button;
+    widgets::Button         m_cancel_button;
+    widgets::Button         m_go_button;
 
-    // Recents state (core data; UI holds it + resolves the path -- the seam).
-    std::vector<std::string>        m_recents;
-    std::string                     m_recents_file;
-    Glib::RefPtr<Gio::Menu>         m_recents_menu;   // live submenu, rebuilt in place
-    Glib::RefPtr<Gio::SimpleAction> m_recents_clear;  // held to toggle enabled state
+    // Keys page.
+    widgets::Box     m_keys_page;
+    widgets::Label   m_keys_status;
+    widgets::ListBox m_keys_list;
+    widgets::Label   m_keys_unlocked;
+    widgets::Button  m_keys_refresh;
+    widgets::Button  m_keys_test;
+    widgets::Button  m_keys_lock;
+    widgets::Label   m_keys_result;    // the key test says how it went HERE, where it was pressed
 
-    // s046 -- the undo stone. Declaration order matters: the store before the
-    // journal that holds a reference to it.
-    core::Stones       m_stones;
-    core::StoneJournal m_journal{m_stones};
-    std::string        m_sel;                  // the selected stone's id ("" = none)
-    bool               m_painting = false;     // a repaint sets fields: not a user choice
-    bool               m_repaint_queued = false;
-    bool               m_keys_to_list = false; // after the repaint, give the list the keyboard
-    widgets::Box       m_undo_page;
-    widgets::ListBox   m_stone_list;
-    widgets::Entry     m_stone_name;
-    widgets::Scale     m_stone_size;
-    widgets::Button    m_undo_button;
-    widgets::Button    m_redo_button;
-    widgets::Label     m_undo_said;            // "Undid: Delete “Jade”"
-    Glib::RefPtr<Gio::Menu>         m_edit_menu;   // Undo / Redo items, re-labelled live
-    Glib::RefPtr<Gio::SimpleAction> m_act_undo, m_act_redo;
+    // The list (journaled) and each row's run state (not journaled: a run
+    // writes new files on disk, not the list).
+    core::Files        m_files;
+    core::FilesJournal m_journal{m_files};
+    struct RowState {
+        enum class St { Queued, Running, Done, Failed } st = St::Queued;
+        std::string note;     // "sealed", "failed: ..."
+        std::string out;      // what the run wrote
+    };
+    std::map<std::string, RowState> m_rows;
+    std::vector<std::string>        m_sel;          // selected ids (survive repaints)
+    bool                            m_repaint_queued = false;
+    bool                            m_painting = false;
 
-    // The About window: a hide-on-close singleton, built lazily on first open.
-    std::unique_ptr<AboutWindow>    m_about;
-    std::unique_ptr<ShortcutsDialog> m_shortcuts;   // shortcut registry's GTK consumer (same lifetime stone)
+    // Runs.
+    core::Runner     m_runner;
+    Glib::Dispatcher m_dispatch;
+    bool             m_task_is_test = false;
+    bool             m_opened_any = false;
+    std::filesystem::path m_open_dir;
+
+    // Keys. The identity is held for the session (one PIN) until Lock.
+    vault::Keyring                         m_ring;
+    std::string                            m_keys_error;     // keyring unreadable
+    std::string                            m_module_error;   // libykcs11 not loadable
+    std::shared_ptr<vault::pkcs11::Module> m_mod;
+    std::unique_ptr<vault::Identity>       m_identity;
+    std::string                            m_identity_label;
+
+    // Menu / actions held to grey them.
+    Glib::RefPtr<Gio::Menu>         m_edit_menu;
+    Glib::RefPtr<Gio::SimpleAction> m_act_undo, m_act_redo, m_act_go, m_act_remove, m_act_clear,
+                                    m_act_lock, m_act_cancel, m_act_show;
+
+    std::unique_ptr<AboutWindow>     m_about;
+    std::unique_ptr<ShortcutsDialog> m_shortcuts;
+    std::unique_ptr<SecretDialog>    m_secret;
 };
 
 }  // namespace samson

@@ -8,7 +8,7 @@
 namespace samson::log {
 
 namespace {
-constexpr int kAreaCount = 5;
+constexpr int kAreaCount = 7;
 
 const char* area_name(Area a) {
     switch (a) {
@@ -17,6 +17,8 @@ const char* area_name(Area a) {
         case Area::Registry: return "registry";
         case Area::Recents:  return "recents";
         case Area::Io:       return "io";
+        case Area::Keys:     return "keys";
+        case Area::Jobs:     return "jobs";
     }
     return "?";
 }

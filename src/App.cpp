@@ -7,7 +7,10 @@
 #include "Log.hpp"
 
 #include <gtkmm/icontheme.h>
+#include <gtkmm/cssprovider.h>
+#include <gtkmm/stylecontext.h>
 #include <gdkmm/display.h>
+#include <giomm/file.h>
 
 // The RESOURCE-PIPELINE paradigm's build-side seam. The app logo ships in a
 // compiled-in GResource bundle (resources/samson.gresource.xml -> samson-resources.c,
@@ -23,7 +26,7 @@ Glib::RefPtr<App> App::create() {
     return Glib::make_refptr_for_instance(new App());
 }
 
-App::App() : Gtk::Application("io.github.example.Samson") {}
+App::App() : Gtk::Application("io.github.example.Samson", Gio::Application::Flags::HANDLES_OPEN) {}
 
 // The SHORTCUT-REGISTRY paradigm's other consumer. Accelerators are an
 // application-scope concern (they survive window construction order), so they
@@ -41,35 +44,46 @@ void App::on_startup() {
     }
 }
 
-void App::on_activate() {
-    // ── THE DESKTOP'S LIGHT/DARK PREFERENCE, FIRST, BEFORE ANY WINDOW ───────
-    // GTK4 does not follow it on its own and Samson does not link libadwaita,
-    // so the app has to ask (see Appearance.hpp). Ahead of `new Shell()` on
-    // purpose: the difference between starting dark and starting light and
-    // repainting.
-    //
-    // It also has to be ahead of the icon theme work below. The logo is a
-    // SYMBOLIC icon, which GTK recolours to the theme foreground -- so it
-    // inherits the answer to this question rather than carrying an opinion of
-    // its own, and that is exactly why the bundle ships one symbolic SVG
-    // instead of a light and a dark PNG.
+Shell* App::ensure_shell() {
+    if (m_shell) return m_shell;
+    // The desktop's light/dark preference, first, before any window (GTK4
+    // does not follow it on its own; Samson does not link libadwaita).
     appearance::follow_system();
 
-    // Register the compiled-in bundle and point the icon theme at its icon
-    // prefix, so set_icon_name("samson-logo-symbolic") resolves out of the binary
-    // and GTK recolours it to the theme foreground -- no icon on the user's disk.
-    // NB: add_resource_path gets .../icons; GTK appends scalable/apps/ itself.
+    // The compiled-in icon bundle (resources/samson.gresource.xml).
     g_resources_register(samson_resources_get_resource());
     if (auto display = Gdk::Display::get_default()) {
         auto icons = Gtk::IconTheme::get_for_display(display);
         icons->add_resource_path("/io/github/example/Samson/icons");
     }
 
+    // Colour with meaning (s005): plain GTK4 (no libadwaita) styles none of
+    // these. GNOME palette values that read on light and dark alike.
+    auto css = Gtk::CssProvider::create();
+    css->load_from_data(
+        ".success { color: #26a269; }"
+        ".error   { color: #e01b24; }"
+        ".warning { color: #c64600; }"
+        ".card    { border-radius: 8px; border: 1px solid alpha(currentColor, 0.15); }");
+    if (auto display = Gdk::Display::get_default())
+        Gtk::StyleContext::add_provider_for_display(display, css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
     m_shell = new Shell();       // lifetime owned by the application
     add_window(*m_shell);
     m_shell->build_ui();
-    m_shell->present();
     if (auto lg = log::get(log::Area::App)) lg->info("Samson activated");
+    return m_shell;
+}
+
+void App::on_activate() { ensure_shell()->present(); }
+
+void App::on_open(const type_vec_files& files, const Glib::ustring&) {
+    Shell* s = ensure_shell();
+    std::vector<std::string> paths;
+    for (const auto& f : files)
+        if (f) paths.push_back(f->get_path());
+    s->add_paths(paths);
+    s->present();
 }
 
 }  // namespace samson

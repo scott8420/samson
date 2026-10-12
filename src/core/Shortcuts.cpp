@@ -108,26 +108,28 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
     // carries one doc-only row so that half of the paradigm is exercised too.
     static const std::vector<ShortcutSpec> kReg = {
         // ── Diagnostics ───────────────────────────────────────────────────────
-        {"Diagnostics", "win.dump-registry", {"<Ctrl>d"}, "",
-         "Dump the widget registry to the log"},
+        {"Diagnostics", "win.dump-registry", {"<Ctrl><Shift>d"}, "", "Dump the widget registry to the log"},
 
-        // ── Edit (s046) ───────────────────────────────────────────────────────
+        // ── Edit ──────────────────────────────────────────────────────────────
         // Doc-only ON PURPOSE: an accelerator would take Ctrl+Z from every text
         // box. The window hears these instead (Shell_bindings.cpp).
-        {"Edit", "", {}, "Ctrl+Z", "Undo -- anywhere but a text box (which keeps its own)"},
+        {"Edit", "", {}, "Ctrl+Z", "Undo a change to the list -- anywhere but a text box"},
         {"Edit", "", {}, "Ctrl+Shift+Z  /  Ctrl+Y", "Redo"},
+        {"Edit", "", {}, "Delete", "Remove the selected files from the list"},
+
+        // ── Files ─────────────────────────────────────────────────────────────
+        {"Files", "win.add-files", {"<Ctrl>o"}, "", "Add files to seal or open"},
+        {"Files", "win.go", {"<Ctrl>Return"}, "", "Seal / Open everything listed"},
+        {"Files", "win.show-opened", {"<Ctrl><Shift>o"}, "", "Show opened files in GNOME Files"},
 
         // ── General ───────────────────────────────────────────────────────────
-        {"General", "win.pick-folder",   {"<Ctrl>o"}, "", "Pick a folder"},
-        {"General", "win.shortcuts",     {"<Ctrl>question", "<Ctrl>slash"}, "",
-         "Keyboard shortcuts (this window)"},
-        {"General", "win.about",         {"F1"}, "", "About Samson"},
-        {"General", "win.quit",          {"<Ctrl>q"}, "", "Quit"},
+        {"General", "win.lock", {"<Ctrl>l"}, "", "Lock -- forget the unlocked key"},
+        {"General", "win.shortcuts", {"<Ctrl>question", "<Ctrl>slash"}, "", "Keyboard shortcuts (this window)"},
+        {"General", "win.about", {"F1"}, "", "About Samson"},
+        {"General", "win.quit", {"<Ctrl>q"}, "", "Quit"},
 
         // ── Mouse ─────────────────────────────────────────────────────────────
-        // Doc-only: a gesture is not a GAction, but the reader still needs it.
-        {"Mouse", "", {}, "Click a recent", "Open that folder"},
-
+        {"Mouse", "", {}, "Drop files or folders", "Add them to the list (.smsn opens, others seal)"},
     };
     return kReg;
 }

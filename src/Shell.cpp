@@ -1,52 +1,60 @@
 #include "Shell.hpp"
-#include "AboutWindow.hpp"      // complete type for ~unique_ptr<AboutWindow> in ~Shell()
-#include "ShortcutsDialog.hpp"  // ditto -- same singleton shape, same dtor requirement
+#include "AboutWindow.hpp"
+#include "SecretDialog.hpp"
+#include "ShortcutsDialog.hpp"
 #include "Log.hpp"
 
-// Shell.cpp -- GLUE. The ctor and the ordered build_ui() pass live here; every
-// other method body lives in a category file (see the index in Shell.hpp).
+// Shell.cpp -- GLUE. The ctor and the ordered build_ui() pass; every other
+// body lives in a category file (the index is Shell.hpp).
 
 namespace samson {
 
 Shell::Shell()
     : m_logo_button("shell.logo_button"),
+      m_lock_button("shell.lock_button"),
       m_menu_button("shell.menu_button"),
       m_body("shell.body", Gtk::Orientation::HORIZONTAL),
       m_sidebar("shell.sidebar"),
       m_stack("shell.stack"),
-      m_recents_page("shell.recents_page", Gtk::Orientation::VERTICAL),
-      m_recents_scroll("shell.recents_scroll"),
-      m_recents_list("shell.recents_list"),
-      m_undo_page("shell.undo.page", Gtk::Orientation::VERTICAL, 8),
-      m_stone_list("shell.undo.list"),
-      m_stone_name("shell.undo.name"),
-      m_stone_size("shell.undo.size", Gtk::Orientation::HORIZONTAL),
-      m_undo_button("shell.undo.undo"),
-      m_redo_button("shell.undo.redo"),
-      m_undo_said("shell.undo.said") {
+      m_files_page("files.page", Gtk::Orientation::VERTICAL, 8),
+      m_banner("files.banner", Gtk::Orientation::HORIZONTAL, 8),
+      m_banner_text("files.banner.text"),
+      m_drop_hint("files.drop_hint"),
+      m_files_scroll("files.scroll"),
+      m_files_list("files.list"),
+      m_add_button("files.add"),
+      m_remove_button("files.remove"),
+      m_clear_button("files.clear"),
+      m_show_button("files.show_opened"),
+      m_cancel_button("files.cancel"),
+      m_go_button("files.go"),
+      m_keys_page("keys.page", Gtk::Orientation::VERTICAL, 10),
+      m_keys_status("keys.status"),
+      m_keys_list("keys.list"),
+      m_keys_unlocked("keys.unlocked"),
+      m_keys_refresh("keys.refresh"),
+      m_keys_test("keys.test"),
+      m_keys_lock("keys.lock"),
+      m_keys_result("keys.result") {
     set_name("shell.window");
 }
 
-Shell::~Shell() = default;
+Shell::~Shell() {
+    m_runner.cancel();
+    m_runner.join();   // the worker may hold m_identity: stop it first
+}
 
-// The ordered pass Scott's Controller/MainWindow shape names: construct the
-// shell, build the pages, bind actions + accelerators, load persisted state,
-// paint. Each step is one call into a category file.
 void Shell::build_ui() {
-    build_shell();     // zone
-    build_pages();     // zone
-    bind_actions();    // bindings
-
-    // Load persisted recents (the UI resolves the XDG path -- the seam -- and
-    // hands the core a plain string), then paint both surfaces.
-    m_recents_file = recents_file();
-    // m_recents filled by note_recent / load; load happens in bind_actions after
-    // the action group exists so a click can route. Paint whatever's there.
-    rebuild_recents_menu();
-    rebuild_recents_page();
-
-    if (auto lg = log::get(log::Area::Shell))
-        lg->info("ready -- {} widget(s) registered", 0);  // dump-registry shows the real count
+    build_shell();       // zone
+    build_files_page();  // zone
+    build_keys_page();   // zone
+    bind_actions();      // bindings
+    load_keys();         // helper
+    m_open_dir = core::default_open_dir();
+    repaint_files();
+    repaint_keys();
+    update_actions();
+    if (auto lg = log::get(log::Area::Shell)) lg->info("ready");
 }
 
 }  // namespace samson

@@ -1,0 +1,536 @@
+// samson-cli -- Samson from a terminal. Thin over samson_vault: every
+// feature works without the GUI, and this is the recovery path of last
+// resort. M2 scope: keys, seal, open, inspect. (M3 adds archive.)
+//
+//   samson-cli keys list
+//   samson-cli keys add-recovery [--label Paper]
+//   samson-cli keys add-yubikey --serial N [--label NAME]
+//   samson-cli keys remove FINGERPRINT
+//   samson-cli keys test [--recovery]
+//   samson-cli seal FILE...
+//   samson-cli open FILE.smsn... [--recovery] [-o DIR]
+//   samson-cli inspect FILE.smsn...
+//   samson-cli archive init NAME --outbox DIR [--part-size 2G] SOURCE...
+//   samson-cli archive show NAME
+//   samson-cli archive create NAME
+//   samson-cli archive verify DIR [--deep] [--recovery]
+//   samson-cli archive list DIR [GLOB...] [--recovery]
+//   samson-cli archive restore DIR -o OUT [GLOB...] [--recovery]
+//
+// Global: --keyring PATH, --module PATH (PKCS#11 module, default libykcs11).
+
+#include "archive/Archive.hpp"
+#include "vault/Crypto.hpp"
+#include "vault/Error.hpp"
+#include "vault/Keyring.hpp"
+#include "vault/Pkcs11.hpp"
+#include "vault/Recovery.hpp"
+#include "vault/Seal.hpp"
+
+#include <fnmatch.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <set>
+#include <sstream>
+
+namespace v = samson::vault;
+namespace p11 = samson::vault::pkcs11;
+namespace fs = std::filesystem;
+
+namespace {
+
+struct Args {
+    std::vector<std::string> pos;
+    std::map<std::string, std::string> opt;
+    bool flag(const std::string& k) const { return opt.count(k) != 0; }
+    std::string get(const std::string& k, const std::string& d = "") const {
+        auto it = opt.find(k);
+        return it == opt.end() ? d : it->second;
+    }
+};
+
+Args parse(int argc, char** argv) {
+    static const std::set<std::string> with_value = {"--keyring", "--module", "--serial", "--label", "-o",
+                                                     "--outbox", "--part-size"};
+    Args a;
+    for (int i = 1; i < argc; ++i) {
+        std::string s = argv[i];
+        if (with_value.count(s)) {
+            if (i + 1 >= argc) throw std::runtime_error(s + " needs a value");
+            a.opt[s] = argv[++i];
+        } else if (s.rfind("--", 0) == 0) {
+            a.opt[s] = "";
+        } else {
+            a.pos.push_back(s);
+        }
+    }
+    return a;
+}
+
+// ── terminal input ──────────────────────────────────────────────────────────
+// Secrets come from the terminal with echo off. With no terminal (tests,
+// pipes) they are read from stdin, one line each.
+std::string read_line(const std::string& prompt, bool secret) {
+    FILE* tty = std::fopen("/dev/tty", "r+");
+    std::string line;
+    if (tty) {
+        std::fprintf(tty, "%s", prompt.c_str());
+        std::fflush(tty);
+        termios old{}, quiet{};
+        const bool hide = secret && tcgetattr(fileno(tty), &old) == 0;
+        if (hide) { quiet = old; quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO); tcsetattr(fileno(tty), TCSAFLUSH, &quiet); }
+        int c;
+        while ((c = std::fgetc(tty)) != EOF && c != '\n') line += static_cast<char>(c);
+        if (hide) { tcsetattr(fileno(tty), TCSAFLUSH, &old); std::fprintf(tty, "\n"); }
+        std::fclose(tty);
+    } else {
+        std::cerr << prompt;
+        std::getline(std::cin, line);
+        if (secret) std::cerr << "\n";
+    }
+    return line;
+}
+
+v::Secret read_secret(const std::string& prompt) {
+    std::string s = read_line(prompt, true);
+    v::Secret out(reinterpret_cast<const std::uint8_t*>(s.data()), s.size());
+    std::fill(s.begin(), s.end(), '\0');
+    return out;
+}
+
+std::string today() {
+    std::time_t t = std::time(nullptr);
+    char b[16];
+    std::strftime(b, sizeof b, "%Y-%m-%d", std::localtime(&t));
+    return b;
+}
+
+// ── context ─────────────────────────────────────────────────────────────────
+struct Ctx {
+    fs::path keyring_path;
+    std::string module_path;
+    v::Keyring ring;
+    std::shared_ptr<p11::Module> mod;
+    std::vector<std::unique_ptr<v::Identity>> held;   // identities opened this run
+
+    p11::Module& module() {
+        if (!mod) mod = p11::Module::load(module_path);
+        return *mod;
+    }
+};
+
+// When a serial does not match, say what IS there -- libykcs11 may format
+// the serial differently than ykman prints it.
+std::string seen(const std::vector<p11::Token>& toks) {
+    std::string s;
+    for (const auto& t : toks)
+        if (!t.serial.empty() || !t.label.empty())
+            s += " serial \"" + t.serial + "\" label \"" + t.label + "\";";
+    return s.empty() ? " (the PKCS#11 module sees no tokens)" : " (visible:" + s + ")";
+}
+
+std::string kind_name(v::KeyKind k) { return k == v::KeyKind::Piv ? "YubiKey " : "recovery"; }
+
+void print_status(const v::Keyring& r) {
+    int piv = 0, rec = 0;
+    for (const auto& e : r.entries()) (e.kind == v::KeyKind::Piv ? piv : rec)++;
+    if (piv >= 2 && rec >= 1) std::cout << "ready to seal: " << piv << " YubiKeys + " << rec << " recovery\n";
+    else std::cout << "NOT ready to seal: need 2 YubiKeys + 1 recovery, have " << piv << " + " << rec << "\n";
+}
+
+// Log in to a plugged-in YubiKey from the keyring (one PIN prompt).
+v::Identity* yubikey_identity(Ctx& c, const v::KeyEntry& e, const p11::Token& t) {
+    v::Secret pin = read_secret("PIN for YubiKey " + e.label + " (" + e.serial + "): ");
+    auto id = p11::TokenIdentity::open(c.mod, t, e.key, pin);
+    pin.wipe();
+    auto* raw = id.get();
+    raw->before_use = [shown = false, label = e.label]() mutable {
+        if (!shown) { std::cerr << "touch the YubiKey " << label << " if it blinks...\n"; shown = true; }
+    };
+    c.held.push_back(std::move(id));
+    return raw;
+}
+
+v::Identity* recovery_identity(Ctx& c) {
+    std::string code = read_line("Recovery code (from the paper): ", true);
+    auto k = v::recovery::decode(code);
+    std::fill(code.begin(), code.end(), '\0');
+    const v::KeyEntry* e = c.ring.find(k->public_key());
+    std::cerr << (e ? "recovery code matches keyring entry \"" + e->label + "\"\n"
+                    : "recovery code is valid but not in this keyring (fingerprint " +
+                          k->public_key().fingerprint_hex() + ")\n");
+    auto* raw = k.get();
+    c.held.push_back(std::move(k));
+    return raw;
+}
+
+// Identities for opening: the first plugged-in YubiKey, or the paper.
+std::vector<const v::Identity*> opening_identities(Ctx& c, bool use_recovery) {
+    if (use_recovery) return {recovery_identity(c)};
+    std::vector<p11::Token> toks;
+    try { toks = c.module().tokens(); }
+    catch (const v::Error& e) { std::cerr << e.what() << "\n"; }
+    for (const auto& e : c.ring.entries()) {
+        if (e.kind != v::KeyKind::Piv) continue;
+        for (const auto& t : toks)
+            if (t.serial == e.serial) return {yubikey_identity(c, e, t)};
+    }
+    throw v::Error(v::Errc::Token, "no keyring YubiKey is plugged in (or use --recovery)" + seen(toks));
+}
+
+// ── keys ────────────────────────────────────────────────────────────────────
+int keys_list(Ctx& c) {
+    if (c.ring.entries().empty()) std::cout << "keyring is empty: " << c.keyring_path << "\n";
+    for (const auto& e : c.ring.entries())
+        std::cout << kind_name(e.kind) << "  " << e.key.fingerprint_hex() << "  " << e.label
+                  << (e.serial.empty() ? "" : "  serial " + e.serial) << "  added " << e.added << "\n";
+    print_status(c.ring);
+    return 0;
+}
+
+int keys_add_recovery(Ctx& c, const Args& a) {
+    for (const auto& e : c.ring.entries())
+        if (e.kind == v::KeyKind::Recovery)
+            throw v::Error(v::Errc::Keyring, "the keyring already has a recovery key (" + e.label +
+                                                 "); remove it first if you mean to replace it");
+    auto k = v::SoftwareKey::generate();
+    std::string code = v::recovery::encode(*k);
+    std::cout << "\n"
+                 "  SAMSON RECOVERY KEY  --  write this on paper, keep it in the safe.\n"
+                 "  Anyone with it can open every Samson file. It is shown once.\n\n"
+                 "    " << code.substr(0, 34) << "\n"
+                 "    " << code.substr(35) << "\n\n"
+                 "  Fingerprint " << k->public_key().fingerprint_hex() << "   Created " << today() << "\n\n";
+    std::fill(code.begin(), code.end(), '\0');
+    // Prove the paper copy, not the screen: type it back from what you wrote.
+    std::string back = read_line("Type the code back from your paper copy: ", true);
+    std::unique_ptr<v::SoftwareKey> k2;
+    try { k2 = v::recovery::decode(back); }
+    catch (const v::Error& e) {
+        std::fill(back.begin(), back.end(), '\0');
+        std::cerr << e.what() << "\nNothing saved -- run add-recovery again for a fresh code.\n";
+        return 1;
+    }
+    std::fill(back.begin(), back.end(), '\0');
+    if (!(k2->public_key() == k->public_key())) {
+        std::cerr << "That is a valid code, but not this one. Nothing saved.\n";
+        return 1;
+    }
+    c.ring.add({v::KeyKind::Recovery, a.get("--label", "Paper"), "", k->public_key(), today()});
+    c.ring.save(c.keyring_path);
+    std::cout << "recovery key added: " << k->public_key().fingerprint_hex() << "\n";
+    print_status(c.ring);
+    return 0;
+}
+
+int keys_add_yubikey(Ctx& c, const Args& a) {
+    const std::string serial = a.get("--serial");
+    if (serial.empty()) throw std::runtime_error("--serial is required (ykman list --serials)");
+    auto toks = c.module().tokens();
+    const p11::Token* tok = nullptr;
+    for (const auto& t : toks) if (t.serial == serial) tok = &t;
+    if (!tok) throw v::Error(v::Errc::Token, "YubiKey " + serial + " is not plugged in" + seen(toks));
+    auto keys = p11::token_ec_keys(c.mod, *tok);
+    const p11::TokenKey* pick = nullptr;
+    for (const auto& k : keys)
+        if (k.id.size() == 1 && k.id[0] == p11::kPivKeyMgmtId) pick = &k;
+    if (!pick && keys.size() == 1) pick = &keys[0];
+    if (!pick)
+        throw v::Error(v::Errc::Token, keys.empty()
+            ? "no P-256 key on YubiKey " + serial + " -- run tools/yubikey-setup.sh " + serial + " first"
+            : "several keys on YubiKey " + serial + " and none in slot 9d");
+    v::KeyEntry e{v::KeyKind::Piv, a.get("--label", "YubiKey " + serial), serial, pick->key, today()};
+
+    // Prove the private half is there and the PIN works before trusting it.
+    v::Identity* id = yubikey_identity(c, e, *tok);
+    auto eph = v::SoftwareKey::generate();
+    if (v::hex_encode(id->ecdh(eph->public_key()).data(), 32) !=
+        v::hex_encode(eph->ecdh(e.key).data(), 32))
+        throw v::Error(v::Errc::Token, "ECDH check failed on YubiKey " + serial);
+    c.ring.add(std::move(e));
+    c.ring.save(c.keyring_path);
+    std::cout << "YubiKey " << serial << " added: " << pick->key.fingerprint_hex() << " (ECDH verified)\n";
+    print_status(c.ring);
+    return 0;
+}
+
+int keys_remove(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("keys remove FINGERPRINT");
+    if (!c.ring.remove(a.pos[2])) throw v::Error(v::Errc::Keyring, "no key with fingerprint " + a.pos[2]);
+    c.ring.save(c.keyring_path);
+    std::cout << "removed " << a.pos[2] << "\n";
+    print_status(c.ring);
+    return 0;
+}
+
+// Seal a test message to the whole keyring, open it with each key you can
+// reach right now: each plugged-in YubiKey, and the paper with --recovery.
+int keys_test(Ctx& c, const Args& a) {
+    const std::string msg = v::hex_encode(v::crypto::random_bytes(512));
+    std::istringstream in(msg);
+    std::ostringstream sealed;
+    v::seal_stream(in, sealed, c.ring.recipients());
+    int ok = 0, tried = 0;
+    auto attempt = [&](const std::string& what, v::Identity* id) {
+        ++tried;
+        std::istringstream si(sealed.str());
+        std::ostringstream out;
+        try {
+            v::open_stream(si, out, {id});
+            const bool good = out.str() == msg;
+            ok += good;
+            std::cout << (good ? "ok    " : "FAIL  ") << what << "\n";
+        } catch (const v::Error& e) { std::cout << "FAIL  " << what << ": " << e.what() << "\n"; }
+    };
+    std::vector<p11::Token> toks;
+    try { toks = c.module().tokens(); } catch (const v::Error& e) { std::cerr << e.what() << "\n"; }
+    for (const auto& e : c.ring.entries()) {
+        if (e.kind != v::KeyKind::Piv) continue;
+        const p11::Token* t = nullptr;
+        for (const auto& x : toks) if (x.serial == e.serial) t = &x;
+        if (!t) { std::cout << "--    YubiKey " << e.label << " (" << e.serial << "): not plugged in\n"; continue; }
+        try { attempt("YubiKey " + e.label + " (" + e.serial + ")", yubikey_identity(c, e, *t)); }
+        catch (const v::Error& er) { ++tried; std::cout << "FAIL  YubiKey " << e.label << ": " << er.what() << "\n"; }
+    }
+    if (a.flag("--recovery")) attempt("recovery (paper)", recovery_identity(c));
+    else std::cout << "--    recovery: not tested (add --recovery)\n";
+    std::cout << ok << " of " << tried << " opened the test seal\n";
+    return ok == tried && tried > 0 ? 0 : 1;
+}
+
+// ── files ───────────────────────────────────────────────────────────────────
+int seal(Ctx& c, const Args& a) {
+    if (a.pos.size() < 2) throw std::runtime_error("seal FILE...");
+    const auto rs = c.ring.recipients();
+    v::check_policy(rs);
+    int bad = 0;
+    for (std::size_t i = 1; i < a.pos.size(); ++i) {
+        const fs::path in = a.pos[i];
+        fs::path out = in;
+        out += ".smsn";
+        try { v::seal_file(in, out, rs); std::cout << "sealed  " << out.string() << "\n"; }
+        catch (const v::Error& e) { ++bad; std::cerr << "FAILED  " << in.string() << ": " << e.what() << "\n"; }
+    }
+    return bad ? 1 : 0;
+}
+
+// RULES: plaintext never lands on the SSD by accident. Without -o, opened
+// files go to tmpfs (/run/user/UID/samson/open), gone at logout/reboot.
+fs::path open_dir(const Args& a) {
+    if (a.flag("-o")) return a.get("-o");
+    const char* rt = std::getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt) throw std::runtime_error("no XDG_RUNTIME_DIR (tmpfs) -- give -o DIR");
+    fs::path d = fs::path(rt) / "samson" / "open";
+    fs::create_directories(d);
+    fs::permissions(d, fs::perms::owner_all, fs::perm_options::replace);
+    return d;
+}
+
+int open(Ctx& c, const Args& a) {
+    if (a.pos.size() < 2) throw std::runtime_error("open FILE.smsn...");
+    const fs::path dir = open_dir(a);
+    auto ids = opening_identities(c, a.flag("--recovery"));
+    int bad = 0;
+    for (std::size_t i = 1; i < a.pos.size(); ++i) {
+        const fs::path in = a.pos[i];
+        fs::path name = in.filename();
+        if (name.extension() == ".smsn") name.replace_extension();
+        else name += ".opened";
+        const fs::path out = dir / name;
+        try { v::open_file(in, out, ids); std::cout << "opened  " << out.string() << "\n"; }
+        catch (const v::Error& e) { ++bad; std::cerr << "FAILED  " << in.string() << ": " << e.what() << "\n"; }
+    }
+    return bad ? 1 : 0;
+}
+
+int inspect(Ctx& c, const Args& a) {
+    for (std::size_t i = 1; i < a.pos.size(); ++i) {
+        std::ifstream f(a.pos[i], std::ios::binary);
+        std::cout << a.pos[i] << "\n";
+        for (const auto& s : v::inspect(f)) {
+            std::string who = "(not in keyring)";
+            for (const auto& e : c.ring.entries())
+                if (e.key.fingerprint_hex() == s.fp_hex) who = e.label;
+            std::cout << "  " << s.type << "  " << s.fp_hex << "  " << who << "\n";
+        }
+    }
+    return 0;
+}
+
+// ── archive (M3) ────────────────────────────────────────────────────────────
+namespace ar = samson::archive;
+
+std::string human(std::uint64_t n) {
+    const char* u[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+    double d = static_cast<double>(n);
+    int i = 0;
+    while (d >= 1024 && i < 4) { d /= 1024; ++i; }
+    char b[32];
+    std::snprintf(b, sizeof b, i ? "%.1f %s" : "%.0f %s", d, u[i]);
+    return b;
+}
+
+ar::Progress progress_line() {
+    return [](const std::string& what, std::uint64_t n) {
+        std::cerr << "  " << what << (n ? "  (" + human(n) + ")" : std::string()) << "\n";
+    };
+}
+
+fs::path profile_path(const std::string& name) { return ar::Profile::dir() / (name + ".json"); }
+
+int archive_init(const Args& a) {
+    if (a.pos.size() < 4 || !a.flag("--outbox"))
+        throw std::runtime_error("archive init NAME --outbox DIR [--part-size 2G] SOURCE...");
+    ar::Profile p;
+    p.name = a.pos[2];
+    for (std::size_t i = 3; i < a.pos.size(); ++i) p.sources.push_back(fs::absolute(a.pos[i]).lexically_normal());
+    p.outbox = fs::absolute(a.get("--outbox")).lexically_normal();
+    p.excludes = ar::Profile::default_excludes();
+    if (a.flag("--part-size")) p.part_size = ar::parse_size(a.get("--part-size"));
+    const fs::path pp = profile_path(p.name);
+    if (fs::exists(pp)) throw v::Error(v::Errc::Io, "profile exists: " + pp.string() + " (edit it, or remove it)");
+    p.save(pp);
+    std::cout << "profile written: " << pp.string() << "\n(edit it to change sources or excludes)\n";
+    return 0;
+}
+
+int archive_show(const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("archive show NAME");
+    const fs::path pp = profile_path(a.pos[2]);
+    const auto p = ar::Profile::load(pp);
+    std::cout << pp.string() << "\n  sources:\n";
+    for (const auto& s : p.sources) std::cout << "    " << s.string() << "\n";
+    std::cout << "  excludes: ";
+    for (const auto& e : p.excludes) std::cout << e << "  ";
+    std::cout << "\n  outbox:   " << p.outbox.string() << "\n  parts:    " << ar::format_size(p.part_size)
+              << "\n  zstd:     level " << p.zstd_level << "\n";
+    return 0;
+}
+
+int archive_create(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("archive create NAME");
+    const auto p = ar::Profile::load(profile_path(a.pos[2]));
+    const auto r = ar::create(p, c.ring.recipients(), today(), progress_line());
+    std::cout << "archive  " << r.dir.string() << "\n"
+              << "  " << r.files << " files, " << r.dirs << " folders, " << r.links << " links, "
+              << human(r.bytes_in) << " read\n"
+              << "  " << r.parts.size() << " part(s), " << human(r.bytes_out) << " sealed"
+              << " -- every part re-read and its SHA-256 checked\n";
+    if (!r.skipped.empty()) {
+        std::cout << "  " << r.skipped.size() << " not archived (also listed in the sealed index):\n";
+        for (const auto& s : r.skipped) std::cout << "    " << s.path << ": " << s.why << "\n";
+    }
+    std::cout << "upload the whole folder; keep a second copy off Degoo.\n";
+    return 0;
+}
+
+int archive_verify(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("archive verify DIR [--deep]");
+    const fs::path dir = a.pos[2];
+    ar::VerifyResult r;
+    if (a.flag("--deep")) r = ar::verify_deep(dir, opening_identities(c, a.flag("--recovery")), progress_line());
+    else r = ar::verify_parts(dir);
+    for (const auto& pr : r.problems) std::cout << "PROBLEM  " << pr << "\n";
+    std::cout << (r.ok ? "ok  " : "BAD ") << dir.string() << "  (" << human(r.bytes) << " of parts"
+              << (a.flag("--deep") ? ", decrypted, decompressed and walked" : ", hashes only; --deep to decrypt")
+              << ")\n";
+    return r.ok ? 0 : 1;
+}
+
+int archive_list(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("archive list DIR [GLOB...]");
+    const auto ix = ar::read_index(a.pos[2], opening_identities(c, a.flag("--recovery")));
+    std::uint64_t shown = 0;
+    for (const auto& e : ix.entries) {
+        bool hit = a.pos.size() == 3;
+        for (std::size_t i = 3; i < a.pos.size() && !hit; ++i)
+            hit = fnmatch(a.pos[i].c_str(), e.path.c_str(), 0) == 0;
+        if (!hit) continue;
+        ++shown;
+        std::cout << e.type << "  " << (e.type == 'f' ? human(e.size) : std::string("")) << "\t" << e.path << "\n";
+    }
+    std::cout << shown << " of " << ix.entries.size() << " entries  (" << ix.archive << ", " << ix.created << ")\n";
+    for (const auto& s : ix.skipped) std::cout << "not archived: " << s.path << ": " << s.why << "\n";
+    return 0;
+}
+
+int archive_restore(Ctx& c, const Args& a) {
+    // Restoring is always to a place Scott names (RULES: plaintext lands
+    // where he picks) -- an archive may not fit in RAM.
+    if (a.pos.size() < 3 || !a.flag("-o")) throw std::runtime_error("archive restore DIR -o OUT [GLOB...]");
+    std::vector<std::string> only(a.pos.begin() + 3, a.pos.end());
+    fs::create_directories(a.get("-o"));
+    const auto r = ar::restore(a.pos[2], opening_identities(c, a.flag("--recovery")), a.get("-o"), only,
+                               progress_line());
+    if (r.complete) {
+        std::cout << "restored " << r.files << " files, " << human(r.bytes) << " -> " << r.dir.string() << "\n";
+        return 0;
+    }
+    std::cout << "RESTORE STOPPED: " << r.error << "\n"
+              << "  what came before it (all authenticated) is in " << r.dir.string() << "\n";
+    return 1;
+}
+
+int usage() {
+    std::cerr <<
+        "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery]\n"
+        "samson-cli seal FILE...\n"
+        "samson-cli open FILE.smsn... [--recovery] [-o DIR]\n"
+        "samson-cli inspect FILE.smsn...\n"
+        "samson-cli archive init NAME --outbox DIR [--part-size 2G] SOURCE... | show NAME | create NAME\n"
+        "samson-cli archive verify DIR [--deep] | list DIR [GLOB...] | restore DIR -o OUT [GLOB...]\n"
+        "global: --keyring PATH  --module PATH\n";
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        const Args a = parse(argc, argv);
+        if (a.pos.empty()) return usage();
+        Ctx c;
+        c.keyring_path = a.flag("--keyring") ? fs::path(a.get("--keyring")) : v::Keyring::default_path();
+        c.module_path = a.get("--module", p11::default_module());
+        c.ring = v::Keyring::load(c.keyring_path);
+
+        const std::string& cmd = a.pos[0];
+        if (cmd == "keys") {
+            const std::string sub = a.pos.size() > 1 ? a.pos[1] : "list";
+            if (sub == "list") return keys_list(c);
+            if (sub == "add-recovery") return keys_add_recovery(c, a);
+            if (sub == "add-yubikey") return keys_add_yubikey(c, a);
+            if (sub == "remove") return keys_remove(c, a);
+            if (sub == "test") return keys_test(c, a);
+            return usage();
+        }
+        if (cmd == "seal") return seal(c, a);
+        if (cmd == "open") return open(c, a);
+        if (cmd == "inspect") return inspect(c, a);
+        if (cmd == "archive") {
+            const std::string sub = a.pos.size() > 1 ? a.pos[1] : "";
+            if (sub == "init") return archive_init(a);
+            if (sub == "show") return archive_show(a);
+            if (sub == "create") return archive_create(c, a);
+            if (sub == "verify") return archive_verify(c, a);
+            if (sub == "list") return archive_list(c, a);
+            if (sub == "restore") return archive_restore(c, a);
+            return usage();
+        }
+        return usage();
+    } catch (const v::Error& e) {
+        std::cerr << "samson: " << e.what() << " [" << v::errc_name(e.code()) << "]\n";
+        return 1;
+    } catch (const std::exception& e) {
+        std::cerr << "samson: " << e.what() << "\n";
+        return 2;
+    }
+}

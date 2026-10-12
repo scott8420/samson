@@ -11,6 +11,7 @@ endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTKMM REQUIRED gtkmm-4.0)
 find_package(spdlog REQUIRED)
+find_package(Threads REQUIRED)
 
 # ── samson_core -- the GTK-free core (the model side of the one real seam) ──────
 # No gtkmm on this library's link line, BY DESIGN: a stray UI include under
@@ -28,11 +29,75 @@ add_library(samson_core STATIC
     # template over the app's store); Stones is the demo model + its verbs +
     # the verb table the selftest gate walks. docs/undo.md.
     src/core/Stones.cpp
+    # s005: the Seal / Open list -- journaled like the stones.
+    src/core/Files.cpp
+    # s005: seal / open runs on a worker thread, reported by events.
+    src/core/Runner.cpp
 )
 target_include_directories(samson_core PUBLIC include)
+# s005: the Runner seals / opens, so the core sits on the vault (still GTK-free;
+# CMake resolves samson_archive though it is defined further down).
+target_link_libraries(samson_core PUBLIC samson_archive Threads::Threads)
 # Vendored nlohmann/json (header-only, MIT), PRIVATE -- an implementation detail
 # of the pump, no consumer inherits the include (CANON: surprise-free build).
 target_include_directories(samson_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+
+# ── samson_vault -- the crypto library (M1) ────────────────────────────────────
+# GTK-free AND spdlog-free: OpenSSL 3 is its only dependency, so the CLI and the
+# daemon can link it without dragging GTK in. docs/FORMAT.md is its spec.
+find_package(OpenSSL 3.0 REQUIRED)
+add_library(samson_vault STATIC
+    src/vault/Bytes.cpp
+    src/vault/Error.cpp
+    src/vault/Crypto.cpp
+    src/vault/Keys.cpp
+    src/vault/Format.cpp
+    src/vault/Seal.cpp
+    src/vault/Recovery.cpp
+    src/vault/Keyring.cpp
+    # The YubiKey via PKCS#11 (libykcs11, dlopen'd -- no link-time dep).
+    src/vault/Pkcs11.cpp
+)
+target_include_directories(samson_vault PUBLIC include)
+target_include_directories(samson_vault PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)  # json.hpp, pkcs11.h
+target_link_libraries(samson_vault PUBLIC OpenSSL::Crypto ${CMAKE_DL_LIBS})
+target_compile_options(samson_vault PRIVATE -Wall -Wextra)
+
+# Vault selftest: KATs, round trips, tamper cases, fail-closed files, and the
+# committed vectors (opened, never regenerated).
+add_executable(samson_vault_selftest tests/vault_selftest.cpp)
+target_link_libraries(samson_vault_selftest PRIVATE samson_vault)
+target_include_directories(samson_vault_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_compile_definitions(samson_vault_selftest PRIVATE
+    SAMSON_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
+
+# ── samson_archive -- the yearly archive (M3) ──────────────────────────────────
+# GTK-free. tar (pax) + zstd via libarchive, sealed by samson_vault, split
+# into parts. Kept out of samson_vault so the vault stays OpenSSL-only.
+pkg_check_modules(LIBARCHIVE REQUIRED libarchive>=3.6)
+add_library(samson_archive STATIC
+    src/archive/Profile.cpp
+    src/archive/Parts.cpp
+    src/archive/Archive.cpp
+)
+target_include_directories(samson_archive PUBLIC include ${LIBARCHIVE_INCLUDE_DIRS})
+target_include_directories(samson_archive PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_link_libraries(samson_archive PUBLIC samson_vault ${LIBARCHIVE_LINK_LIBRARIES})
+target_compile_options(samson_archive PRIVATE -Wall -Wextra)
+
+add_executable(samson_archive_selftest tests/archive_selftest.cpp)
+target_link_libraries(samson_archive_selftest PRIVATE samson_archive)
+target_include_directories(samson_archive_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+
+# samson-cli -- every feature without the GUI; the recovery path of last resort.
+add_executable(samson-cli cli/main.cpp)
+target_link_libraries(samson-cli PRIVATE samson_archive)
+target_compile_options(samson-cli PRIVATE -Wall -Wextra)
+
+# One-shot vector writer (refuses if vectors exist). Not part of the app.
+add_executable(samson_vectorgen tests/vectorgen.cpp)
+target_link_libraries(samson_vectorgen PRIVATE samson_vault)
+target_include_directories(samson_vectorgen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
 # ── Headless selftest -- exercises the core with no display ────────────────────
 add_executable(samson_selftest src/selftest.cpp)
@@ -81,6 +146,7 @@ add_executable(samson
     src/Shell_helpers.cpp
     src/AboutWindow.cpp
     src/ShortcutsDialog.cpp
+    src/SecretDialog.cpp
     src/Registry.cpp
     src/Log.cpp
 )

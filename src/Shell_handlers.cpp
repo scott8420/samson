@@ -1,146 +1,178 @@
 #include "Shell.hpp"
 #include "AboutWindow.hpp"
-#include "ShortcutsDialog.hpp"
 #include "Log.hpp"
 #include "Registry.hpp"
-#include "core/Recents.hpp"
+#include "ShortcutsDialog.hpp"
+#include "vault/Crypto.hpp"
+#include "vault/Error.hpp"
+#include "vault/Seal.hpp"
 
-#include <gtkmm/filedialog.h>
-#include <giomm/asyncresult.h>
 #include <giomm/file.h>
+#include <gtkmm/filedialog.h>
+#include <gtkmm/filelauncher.h>
 
-#include <filesystem>
+#include <sstream>
 
-// Shell_handlers.cpp -- HANDLERS. Slot bodies: what a user action actually does.
-// Each is small and single-concern; orchestration it shares lives in helpers.
+// Shell_handlers.cpp -- HANDLERS. What a click does. Small, single-concern;
+// the shared orchestration (unlock, runs, repaints) is in helpers.
 
 namespace samson {
 
-void Shell::on_pick_folder() {  // handler: folder chooser -> remember it
-    auto dialog = Gtk::FileDialog::create();
-    dialog->set_title("Pick a folder to remember");
-    dialog->select_folder(*this,
-        [this, dialog](const Glib::RefPtr<Gio::AsyncResult>& result) {
-            try {
-                auto dir = dialog->select_folder_finish(result);
-                if (!dir) return;
-                const std::string folder = dir->get_path();
-                if (!folder.empty()) note_recent(folder);
-            } catch (const Glib::Error& e) {
-                if (auto lg = log::get(log::Area::Shell))
-                    lg->info("pick-folder: dialog dismissed ({})", e.what());
-            }
-        });
-}
+namespace v = samson::vault;
 
-void Shell::on_recent_open(const std::string& path) {  // handler: open a recent
-    if (path.empty()) return;
-    // A real app would load the project here. The seed just proves the routing:
-    // a vanished folder self-prunes; a live one is promoted back to the front.
-    if (!std::filesystem::exists(path)) {
-        core::recents_remove(m_recents, path);
-        core::save_recents(m_recents_file, m_recents);
-        rebuild_recents_menu();
-        rebuild_recents_page();
-        if (auto lg = log::get(log::Area::Recents))
-            lg->warn("open '{}': gone -- pruned", path);
+void Shell::add_paths(const std::vector<std::string>& paths) {  // handler: drop / command line / chooser
+    if (m_runner.running()) { banner("Busy -- add files when this run finishes.", "warning"); return; }
+    const auto expanded = core::files::expand(paths);
+    const auto made = core::files::add(m_journal, m_files, expanded);
+    if (made.empty()) {
+        banner(expanded.empty() ? "Nothing to add (folders are added by the files inside them)."
+                                : "Already in the list.", "dim-label");
         return;
     }
-    if (auto lg = log::get(log::Area::Recents)) lg->info("open '{}'", path);
-    note_recent(path);   // move-to-front
+    for (const auto& id : made) m_rows[id] = {};
+    // New rows are not selected: a whole list turning blue on every drop
+    // reads as "something is about to happen to all of these". Ctrl+Z is
+    // the way to take back what was just added.
+    if (auto lg = log::get(log::Area::Shell)) lg->info("added {} file(s)", made.size());
+    m_banner.set_visible(false);
+    queue_repaint();
 }
 
-void Shell::on_recent_clear() {  // handler: empty the recents list
-    m_recents.clear();
-    core::save_recents(m_recents_file, m_recents);
-    rebuild_recents_menu();
-    rebuild_recents_page();
+void Shell::on_add_files() {  // handler: file chooser (several)
+    auto dialog = Gtk::FileDialog::create();
+    dialog->set_title("Add Files to Seal or Open");
+    dialog->open_multiple(*this, [this, dialog](const Glib::RefPtr<Gio::AsyncResult>& r) {
+        try {
+            std::vector<std::string> paths;
+            for (const auto& f : dialog->open_multiple_finish(r))
+                if (f) paths.push_back(f->get_path());
+            add_paths(paths);
+        } catch (const Glib::Error&) {}   // dismissed
+    });
 }
 
-void Shell::on_dump_registry() {  // handler: print the live widget tree
-    // The debuggability payoff, on demand. Same call works from a gdb prompt.
-    registry::dump();
+void Shell::on_remove() {  // handler
+    if (m_runner.running() || m_sel.empty()) return;
+    core::files::remove(m_journal, m_files, m_sel);
+    m_sel.clear();
+    m_journal.reselect({});
+    queue_repaint();
 }
 
-void Shell::on_shortcuts() {  // handler: open the keyboard reference
-    // Same lifetime stone as About: build once, re-present. The window's CONTENT
-    // is not written here -- it renders by walking core::shortcut_registry(),
-    // the same list bind_accelerators() wires from, so the two can't drift.
-    if (!m_shortcuts) m_shortcuts = std::make_unique<ShortcutsDialog>();
-    m_shortcuts->show(*this);
+void Shell::on_clear() {  // handler
+    if (m_runner.running()) return;
+    core::files::clear(m_journal, m_files);
+    m_sel.clear();
+    m_journal.reselect({});
+    queue_repaint();
 }
 
-void Shell::on_about() {  // handler: open the About window (dialog-lifetime exemplar)
-    // Lazily build once, then re-present. Hide-on-close singleton (CANON:
-    // "Lifetime shape is design") -- the X hides it, so one instance lives for
-    // the session and its named children never re-register.
+void Shell::on_go() {  // handler: Seal / Open what is listed
+    if (m_runner.running()) return;
+    bool seals = false, opens = false;
+    for (const auto& id : m_files.ids()) {
+        if (m_rows[id].st == RowState::St::Done) continue;
+        (core::files::kind_of(m_files.get(id)->path) == core::files::Kind::Seal ? seals : opens) = true;
+    }
+    if (!seals && !opens) return;
+    if (seals) {
+        try { v::check_policy(m_ring.recipients()); }
+        catch (const v::Error& e) {
+            alert("Your keys are not set up for sealing yet",
+                  std::string(e.what()) + "\n\nSet up each YubiKey with tools/yubikey-setup.sh and the "
+                  "paper key with samson-cli keys add-recovery, then Refresh on the Keys page.");
+            return;
+        }
+    }
+    if (opens && !m_identity) { unlock([this] { start_run(); }); return; }
+    start_run();
+}
+
+void Shell::on_cancel() {  // handler
+    if (!m_runner.running()) return;
+    m_runner.cancel();
+    banner("Stopping after the current file…", "warning");
+}
+
+void Shell::on_show_opened() {  // handler: the open folder in GNOME Files
+    if (m_open_dir.empty()) return;
+    auto launcher = Gtk::FileLauncher::create(Gio::File::create_for_path(m_open_dir.string()));
+    launcher->launch(*this, [launcher](const Glib::RefPtr<Gio::AsyncResult>& r) {
+        try { launcher->launch_finish(r); } catch (const Glib::Error&) {}
+    });
+}
+
+void Shell::on_lock() {  // handler: forget the unlocked key
+    if (m_runner.running() || !m_identity) return;
+    m_identity.reset();   // TokenIdentity's destructor logs out of the YubiKey
+    m_identity_label.clear();
+    banner("Locked. The next open will ask again.", "dim-label");
+    if (auto lg = log::get(log::Area::Keys)) lg->info("locked");
+    repaint_keys();
+    update_actions();
+}
+
+void Shell::on_refresh_keys() {  // handler
+    load_keys();
+    repaint_keys();
+    update_actions();
+}
+
+void Shell::on_test_keys() {  // handler: seal + open a test message with the unlocked key
+    if (m_runner.running()) return;
+    try { v::check_policy(m_ring.recipients()); }
+    catch (const v::Error& e) { alert("Not all three keys are in the keyring", e.what()); return; }
+    unlock([this] {
+        m_task_is_test = true;
+        m_keys_result.set_text("Testing… touch the YubiKey if it blinks.");
+        for (const char* c : {"success", "error"}) m_keys_result.remove_css_class(c);
+        m_keys_result.add_css_class("warning");
+        m_keys_result.set_visible(true);
+        const auto rs = m_ring.recipients();
+        const v::Identity* id = m_identity.get();
+        const std::string who = m_identity_label;
+        m_runner.run_task([rs, id, who] {
+            const auto msg = v::crypto::random_bytes(1024);
+            std::istringstream in(std::string(msg.begin(), msg.end()));
+            std::ostringstream sealed, back;
+            v::seal_stream(in, sealed, rs);
+            std::istringstream si(sealed.str());
+            v::open_stream(si, back, {id});
+            if (back.str() != std::string(msg.begin(), msg.end())) throw v::Error(v::Errc::Corrupt, "test message came back different");
+            return "Key test passed: sealed to all three keys, opened with " + who + ".";
+        }, [this] { m_dispatch.emit(); });
+        update_actions();
+    });
+}
+
+void Shell::on_undo() {  // handler
+    if (m_runner.running()) return;
+    const auto r = m_journal.undo();
+    if (!r.done) return;
+    m_sel = r.selection;
+    banner("Undid: " + r.label, "dim-label");
+    queue_repaint();
+}
+
+void Shell::on_redo() {  // handler
+    if (m_runner.running()) return;
+    const auto r = m_journal.redo();
+    if (!r.done) return;
+    m_sel = r.selection;
+    banner("Redid: " + r.label, "dim-label");
+    queue_repaint();
+}
+
+void Shell::on_about() {  // handler
     if (!m_about) m_about = std::make_unique<AboutWindow>(*this);
     m_about->present();
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// s046 -- the undo stone's handlers. Each verb is ONE call into core::stones
-// (which goes through the journal) and then says where the selection goes.
-// None of them writes m_stones directly: the selftest's gate would not see a
-// handler that did, so the rule is kept here by hand -- handlers call verbs.
-// ─────────────────────────────────────────────────────────────────────────────
-void Shell::on_undo() {  // handler: take the last step back
-    const auto r = m_journal.undo();
-    if (!r.done) return;
-    m_sel = r.selection.empty() ? std::string{} : r.selection.front();
-    m_undo_said.set_text("Undid: " + r.label);
-    select_stone(m_sel, true);
-    if (auto lg = log::get(log::Area::Shell)) lg->info("undo: {}", r.label);
+void Shell::on_shortcuts() {  // handler
+    if (!m_shortcuts) m_shortcuts = std::make_unique<ShortcutsDialog>();
+    m_shortcuts->show(*this);
 }
 
-void Shell::on_redo() {  // handler: put the undone step back
-    const auto r = m_journal.redo();
-    if (!r.done) return;
-    m_sel = r.selection.empty() ? std::string{} : r.selection.front();
-    m_undo_said.set_text("Redid: " + r.label);
-    select_stone(m_sel, true);
-    if (auto lg = log::get(log::Area::Shell)) lg->info("redo: {}", r.label);
-}
-
-void Shell::on_stone_add() {  // handler: a new stone just below the selection
-    const auto id = core::stones::add(m_journal, m_stones, "Stone", m_sel);
-    m_journal.reselect({id});
-    m_sel = id;
-    select_stone(id, false);
-    m_stone_name.grab_focus();   // name it next -- the field keeps its own Ctrl+Z
-}
-
-void Shell::on_stone_delete() {  // handler: delete; the neighbour takes the selection
-    if (m_sel.empty()) return;
-    const auto next = core::stones::neighbour(m_stones, m_sel);
-    if (!core::stones::remove(m_journal, m_stones, m_sel)) return;
-    m_sel = next;
-    m_journal.reselect(next.empty() ? std::vector<std::string>{} : std::vector<std::string>{next});
-    select_stone(next, true);   // the KEYBOARD goes with it: the next Ctrl+Z lands
-}
-
-void Shell::on_stone_up() {  // handler
-    if (!m_sel.empty() && core::stones::move_up(m_journal, m_stones, m_sel)) select_stone(m_sel, true);
-}
-
-void Shell::on_stone_down() {  // handler
-    if (!m_sel.empty() && core::stones::move_down(m_journal, m_stones, m_sel)) select_stone(m_sel, true);
-}
-
-void Shell::on_stone_rename() {  // handler: Enter in the name field, or leaving it
-    if (m_painting || m_sel.empty()) return;
-    const auto v = m_stones.get(m_sel);
-    const std::string name = m_stone_name.get_text();
-    if (v && v->name != name) core::stones::rename(m_journal, m_stones, m_sel, name);
-}
-
-void Shell::on_stone_size() {  // handler: the slider moved
-    if (m_painting || m_sel.empty()) return;
-    const int n = static_cast<int>(m_stone_size.get_value() + 0.5);
-    // Mid-drag the gesture is open and this is just a write inside it; by
-    // keys or the wheel it is a step that merges with the presses before it.
-    if (m_journal.in_gesture()) core::stones::drag_to(m_journal, m_stones, m_sel, n);
-    else                        core::stones::resize(m_journal, m_stones, m_sel, n);
-}
+void Shell::on_dump_registry() { registry::dump(); }  // handler
 
 }  // namespace samson

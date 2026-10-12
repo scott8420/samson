@@ -1,0 +1,68 @@
+#pragma once
+// The yearly archive (M3). One run:
+//
+//   walk sources (excludes applied) -> tar (pax) -> zstd -> SealWriter
+//   -> PartSink (name.smsn.000, .001 ...)            all streamed, no temp plaintext
+//   + name.index.smsn     sealed file listing (names are data)
+//   + name.manifest.json  clear: parts, sizes, SHA-256, sealed-to fingerprints
+//   -> re-read every part from disk, compare hashes
+//   -> rename name.incomplete/ to name/              only now does it exist
+//
+// Anything fails: the .incomplete folder is deleted. Nothing half-made is
+// ever left looking like an archive.
+
+#include "archive/Parts.hpp"
+#include "archive/Profile.hpp"
+#include "vault/Keys.hpp"
+
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace samson::archive {
+
+struct Skipped { std::string path; std::string why; };
+
+struct CreateResult {
+    std::filesystem::path dir;            // outbox/<name>/
+    std::string name;                     // "yearly-2026-10-11"
+    std::uint64_t files = 0, dirs = 0, links = 0;
+    std::uint64_t bytes_in = 0;           // file contents read
+    std::uint64_t bytes_out = 0;          // sealed bytes across all parts
+    std::vector<PartInfo> parts;
+    std::vector<Skipped> skipped;
+};
+
+using Progress = std::function<void(const std::string& what, std::uint64_t bytes_in)>;
+
+CreateResult create(const Profile& p, const std::vector<vault::Recipient>& rs,
+                    const std::string& date, const Progress& progress = {});
+
+// Key-free check: every part present, right size, right SHA-256.
+struct VerifyResult { bool ok = true; std::vector<std::string> problems; std::uint64_t bytes = 0; };
+VerifyResult verify_parts(const std::filesystem::path& dir);
+
+// The sealed listing.
+struct IndexEntry { std::string path; char type; std::uint64_t size; std::int64_t mtime; };
+struct Index { std::string archive, created; std::vector<IndexEntry> entries; std::vector<Skipped> skipped; };
+Index read_index(const std::filesystem::path& dir, const std::vector<const vault::Identity*>& ids);
+
+// Deep check (needs a key): decrypt, decompress and walk the whole tar;
+// every entry and byte count must match the index.
+VerifyResult verify_deep(const std::filesystem::path& dir, const std::vector<const vault::Identity*>& ids,
+                         const Progress& progress = {});
+
+// Restore everything, or only paths matching any glob in `only`, into
+// out/<archive name>/. Written to out/<name>.incomplete/ and renamed when
+// the whole stream has authenticated; on failure the folder is renamed
+// <name>.INCOMPLETE and kept (everything in it did authenticate -- for a
+// disaster restore, partial beats nothing).
+struct RestoreResult { std::filesystem::path dir; std::uint64_t files = 0, bytes = 0; bool complete = false; std::string error; };
+RestoreResult restore(const std::filesystem::path& dir, const std::vector<const vault::Identity*>& ids,
+                      const std::filesystem::path& out, const std::vector<std::string>& only,
+                      const Progress& progress = {});
+
+// The archive's base name from its folder ("…/yearly-2026-10-11").
+std::string base_name(const std::filesystem::path& dir);
+
+}  // namespace samson::archive

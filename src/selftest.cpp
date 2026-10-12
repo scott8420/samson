@@ -14,11 +14,17 @@
 #include "core/Recents.hpp"
 #include "core/Shortcuts.hpp"
 #include "core/Stones.hpp"
+#include "core/Files.hpp"
+#include "core/Runner.hpp"
+#include "vault/Seal.hpp"
 #include "core/Undo.hpp"
 #include "core/TextMap.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <functional>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -264,6 +270,149 @@ int main() {
             f.j.redo();
             f.j.clear();
             check("on_change: step, undo, redo, clear -- four", heard == 4, std::to_string(heard));
+        }
+    }
+
+    // ── Runner: seal / open on a worker thread (s005) ──────────────────────
+    {
+        std::cout << "\n-- runner --\n";
+        namespace fs = std::filesystem;
+        namespace v = samson::vault;
+        const fs::path d = fs::temp_directory_path() / "samson_runner";
+        fs::remove_all(d);
+        fs::create_directories(d / "open");
+        auto ka = v::SoftwareKey::generate(), kb = v::SoftwareKey::generate(), kr = v::SoftwareKey::generate();
+        const std::vector<v::Recipient> rs = {{v::KeyKind::Piv, ka->public_key(), "a"},
+                                              {v::KeyKind::Piv, kb->public_key(), "b"},
+                                              {v::KeyKind::Recovery, kr->public_key(), "r"}};
+        std::ofstream(d / "a.txt") << "alpha";
+        std::ofstream(d / "b.txt") << "bravo";
+        std::ofstream(d / "c.txt") << "charlie";
+        v::seal_file(d / "c.txt", d / "c.txt.smsn", rs);
+        fs::remove(d / "c.txt");
+        using K = core::files::Kind;
+        using T = core::RunEvent::Type;
+        auto run = [&](std::vector<core::Job> jobs, const v::Identity* id,
+                       std::function<void(core::Runner&)> on_wake = {}) {
+            core::Runner r;
+            std::atomic<int> wakes{0};
+            r.start(std::move(jobs), rs, id, d / "open", [&] { ++wakes; if (on_wake) on_wake(r); });
+            r.join();
+            return std::pair{r.drain(), wakes.load()};
+        };
+        auto [ev, wakes] = run({{"f1", (d / "a.txt").string(), K::Seal},
+                                {"f2", (d / "c.txt.smsn").string(), K::Open},
+                                {"f3", (d / "missing.txt").string(), K::Seal},
+                                {"f4", (d / "b.txt").string(), K::Seal}}, ka.get());
+        auto count = [&](T t) { int n = 0; for (auto& e : ev) n += e.type == t; return n; };
+        check("events: 4 started, 3 done, 1 failed, 1 finished",
+              count(T::Started) == 4 && count(T::Done) == 3 && count(T::Failed) == 1 && count(T::Finished) == 1);
+        check("finished is last, with a summary",
+              ev.back().type == T::Finished && ev.back().msg == "2 sealed, 1 opened, 1 failed", ev.back().msg);
+        check("the woken UI was told every time", wakes == static_cast<int>(ev.size()));
+        check("seal wrote FILE.smsn beside it, original kept",
+              fs::exists(d / "a.txt.smsn") && fs::exists(d / "a.txt") && fs::exists(d / "b.txt.smsn"));
+        check("open wrote to the open dir", fs::exists(d / "open" / "c.txt"));
+        std::string got;
+        { std::ifstream f(d / "open" / "c.txt"); std::getline(f, got); }
+        check("opened bytes right", got == "charlie");
+        bool failed_named = false;
+        for (auto& e : ev) if (e.type == T::Failed && e.id == "f3") failed_named = e.msg.find("missing.txt") != std::string::npos;
+        check("a failure names its row and the file", failed_named);
+
+        auto [ev2, w2] = run({{"f1", (d / "a.txt").string(), K::Seal},
+                              {"f2", (d / "c.txt.smsn").string(), K::Open}}, kr.get());
+        bool refused = false;
+        for (auto& e : ev2) if (e.type == T::Failed && e.id == "f1") refused = e.msg.find("already sealed") != std::string::npos;
+        check("sealing again refuses (FILE.smsn exists)", refused);
+        check("opening again picks \"c (2).txt\"", fs::exists(d / "open" / "c (2).txt"));
+
+        auto [ev3, w3] = run({{"f2", (d / "c.txt.smsn").string(), K::Open}}, nullptr);
+        check("open with no key unlocked: fails, says so",
+              ev3.size() == 3 && ev3[1].type == T::Failed && ev3[1].msg.find("no key") != std::string::npos);
+
+        std::ofstream(d / "x1") << "1";
+        std::ofstream(d / "x2") << "2";
+        std::ofstream(d / "x3") << "3";
+        auto [ev4, w4] = run({{"x1", (d / "x1").string(), K::Seal}, {"x2", (d / "x2").string(), K::Seal},
+                              {"x3", (d / "x3").string(), K::Seal}}, nullptr,
+                             [](core::Runner& r) { r.cancel(); });
+        check("cancel stops between files", ev4.back().msg.find("not started (cancelled)") != std::string::npos &&
+                                            !fs::exists(d / "x3.smsn"), ev4.back().msg);
+        check("free_name: taken -> (2), (3)", core::free_name(d / "open", "c.txt").filename() == "c (3).txt" &&
+                                              core::free_name(d / "open", "new.txt").filename() == "new.txt");
+        fs::remove_all(d);
+    }
+
+    // ── Files: the Seal / Open list (s005) -- same gate as the stones ────────
+    {
+        std::cout << "\n-- files list --\n";
+        using core::Files;
+        using core::FilesJournal;
+        struct Fix {
+            Files f;
+            FilesJournal j{f};
+            Fix() {
+                f.set_door([this] { return j.open(); });
+                core::files::add(j, f, {"/home/s/taxes.pdf", "/home/s/old.pdf.smsn", "/home/s/notes.txt"});
+                j.clear();   // the fixture is not a step
+            }
+        };
+        auto snap = [](const Files& f) {
+            std::vector<std::pair<std::string, core::FileItem>> out;
+            for (const auto& id : f.ids()) out.emplace_back(id, *f.get(id));
+            return out;
+        };
+        for (const auto& v : core::files::verbs()) {
+            Fix x;
+            const auto before = snap(x.f);
+            v.run(x.j, x.f, x.f.ids().front());
+            const auto after = snap(x.f);
+            check("files gate/" + v.name + ": through the one door", x.f.strays() == 0);
+            check("files gate/" + v.name + ": is a step", x.j.size() == 1 && !(after == before));
+            x.j.undo();
+            check("files gate/" + v.name + ": undo puts it back exactly", snap(x.f) == before);
+            x.j.redo();
+            check("files gate/" + v.name + ": redo reproduces it", snap(x.f) == after);
+        }
+        {
+            Fix x;
+            x.f.put("stray", core::FileItem{"/x", 9});
+            check("files gate: a write around the door is a stray", x.f.strays() == 1);
+        }
+        {
+            Fix x;
+            const auto made = core::files::add(x.j, x.f, {"/home/s/taxes.pdf", "/home/s/new.doc", "/home/s/new.doc"});
+            check("add skips paths already listed (and repeats)", made.size() == 1 && x.f.count() == 4);
+            check("add of 1: label names it", x.j.undo_label() == "Add “new.doc”");
+            core::files::add(x.j, x.f, {"/a", "/b"});
+            check("add of 2: label counts", x.j.undo_label() == "Add 2 files");
+            check("order kept: appended at the end", x.f.get(x.f.ids().back())->path == "/b");
+            core::files::clear(x.j, x.f);
+            check("clear empties", x.f.count() == 0 && x.j.undo_label() == "Clear the list");
+            x.j.undo();
+            check("undo clear: all 6 back, in order", x.f.count() == 6 && x.f.get(x.f.ids().front())->path == "/home/s/taxes.pdf");
+            check("nothing listed twice: add-only-new is a no-step", core::files::add(x.j, x.f, {"/a"}).empty());
+        }
+        check("kind: .smsn opens, others seal",
+              core::files::kind_of("/x/a.pdf.smsn") == core::files::Kind::Open &&
+              core::files::kind_of("/x/a.pdf") == core::files::Kind::Seal &&
+              core::files::kind_of("/x/smsn") == core::files::Kind::Seal);
+        {
+            namespace fs = std::filesystem;
+            const fs::path d = fs::temp_directory_path() / "samson_files_expand";
+            fs::remove_all(d);
+            fs::create_directories(d / "sub");
+            std::ofstream(d / "b.txt") << "b";
+            std::ofstream(d / "sub" / "a.txt") << "a";
+            std::ofstream(d / "sub" / "x.smsn.part") << "p";
+            fs::create_symlink("b.txt", d / "link");
+            std::ofstream(fs::temp_directory_path() / "samson_one.txt") << "1";
+            auto e = core::files::expand({(fs::temp_directory_path() / "samson_one.txt").string(), d.string(), "/nope"});
+            check("expand: file kept, folder -> its files sorted, links/.part/missing dropped",
+                  e.size() == 3 && e[0].ends_with("samson_one.txt") && e[1].ends_with("b.txt") && e[2].ends_with("sub/a.txt"),
+                  std::to_string(e.size()));
+            fs::remove_all(d);
         }
     }
 
