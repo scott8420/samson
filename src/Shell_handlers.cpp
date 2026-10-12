@@ -1,6 +1,7 @@
 #include "Shell.hpp"
 #include "AboutWindow.hpp"
 #include "ArchivePage.hpp"
+#include "RestorePage.hpp"
 #include "Log.hpp"
 #include "Registry.hpp"
 #include "ShortcutsDialog.hpp"
@@ -9,6 +10,7 @@
 #include "vault/Seal.hpp"
 
 #include <giomm/file.h>
+#include <gtkmm/alertdialog.h>
 #include <gtkmm/filedialog.h>
 #include <gtkmm/filelauncher.h>
 
@@ -177,5 +179,38 @@ void Shell::on_shortcuts() {  // handler
 }
 
 void Shell::on_dump_registry() { registry::dump(); }  // handler
+
+// X or Quit. Nothing needs saving (profiles are written as they change; the
+// Files list is a scratch list). A run in progress is the one thing to ask
+// about: stopping it cleans up as Cancel does, and Samson closes once the
+// worker has let go of the key.
+bool Shell::on_close_request_shell() {  // handler
+    if (!m_runner.running()) {
+        if (auto lg = log::get(log::Area::App)) lg->info("closing{}", m_identity ? ": key forgotten" : "");
+        return false;   // close: App deletes the window, the process ends
+    }
+    if (m_quitting) return true;   // already stopping
+    std::string what = "A seal or open is running. Stopping lets the current file finish; the rest are not started.";
+    if (m_archive && m_archive->busy()) what = "An archive is being made. Stopping deletes the half-made folder.";
+    if (m_restore && m_restore->busy()) what = "A check or restore is running. A restore stopped now keeps what it had as .INCOMPLETE.";
+    auto dlg = Gtk::AlertDialog::create("Something is still running");
+    dlg->set_detail(what);
+    dlg->set_buttons({"Keep Working", "Stop and Quit"});
+    dlg->set_cancel_button(0);
+    dlg->set_default_button(0);
+    dlg->choose(*this, [this, dlg](const Glib::RefPtr<Gio::AsyncResult>& r) {
+        int pick = 0;
+        try { pick = dlg->choose_finish(r); } catch (const Glib::Error&) { pick = 0; }
+        if (pick != 1) return;
+        m_quitting = true;
+        if (m_archive) m_archive->stop_run();
+        if (m_restore) m_restore->stop_run();
+        m_runner.cancel();
+        banner("Stopping… Samson closes when the current step ends.", "warning");
+        if (auto lg = log::get(log::Area::App)) lg->info("stop and quit");
+        if (!m_runner.running()) close();
+    });
+    return true;
+}
 
 }  // namespace samson

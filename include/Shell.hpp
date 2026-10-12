@@ -103,6 +103,7 @@ private:
     void update_undo_ui();                       // category: helper: Undo / Redo labels + grey
     bool focus_is_text() const;                  // category: helper
     bool on_archive_page() const;                // category: helper: Undo goes to its journal
+    bool on_close_request_shell();               // category: handler: X / Quit -- ask if a run is going
     std::vector<std::string> selected_ids() const;   // category: helper
 
     // Titlebar.
@@ -157,6 +158,7 @@ private:
     core::Runner     m_runner;
     Glib::Dispatcher m_dispatch;
     bool             m_task_is_test = false;
+    bool             m_quitting = false;     // Stop and Quit chosen: close when the run has stopped
     // While a page's task runs, its events go to that page (Archive, Restore).
     std::function<void(const core::RunEvent&)> m_sink;
     bool             m_opened_any = false;

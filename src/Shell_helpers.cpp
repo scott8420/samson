@@ -210,6 +210,9 @@ void Shell::on_run_events() {  // helper: the Dispatcher's slot (UI thread)
         }
     }
     queue_repaint();
+    // Stop and Quit: close once the worker has stopped (after this batch).
+    if (m_quitting && !m_runner.running())
+        Glib::signal_idle().connect_once([this] { close(); });
 }
 
 // ── paint ───────────────────────────────────────────────────────────────────

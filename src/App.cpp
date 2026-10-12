@@ -68,8 +68,16 @@ Shell* App::ensure_shell() {
     if (auto display = Gdk::Display::get_default())
         Gtk::StyleContext::add_provider_for_display(display, css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
-    m_shell = new Shell();       // lifetime owned by the application
+    m_shell = new Shell();       // owned here; deleted when it is hidden
     add_window(*m_shell);
+    // A gtkmm window is only HIDDEN by close; without this the process kept
+    // running with the key unlocked (s006, Scott). Deleting it removes the
+    // application's last window, so Samson exits; ~Shell stops any run and
+    // the identity's destructor logs out of the YubiKey.
+    m_shell->signal_hide().connect([this] {
+        delete m_shell;
+        m_shell = nullptr;
+    });
     m_shell->build_ui();
     if (auto lg = log::get(log::Area::App)) lg->info("Samson activated");
     return m_shell;
