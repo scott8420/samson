@@ -198,10 +198,7 @@ void Shell::on_run_events() {  // helper: the Dispatcher's slot (UI thread)
                 break;   // the Files page's runs report per file, not by bytes
             case T::Finished:
                 if (m_task_is_test) {
-                    m_keys_result.set_text(e.msg);
-                    for (const char* c : {"error", "warning"}) m_keys_result.remove_css_class(c);
-                    m_keys_result.add_css_class("success");
-                    m_keys_result.set_visible(true);
+                    widgets::show_status(m_keys_result, e.msg, "success");
                     m_task_is_test = false;
                 }
                 else banner("Done: " + e.msg + ".", e.msg.find("failed") != std::string::npos ? "error" : "success");
@@ -217,9 +214,7 @@ void Shell::on_run_events() {  // helper: the Dispatcher's slot (UI thread)
 
 // ── paint ───────────────────────────────────────────────────────────────────
 void Shell::banner(const std::string& text, const char* css) {  // helper
-    for (const char* c : {"error", "warning", "success", "dim-label"}) m_banner_text.remove_css_class(c);
-    m_banner_text.add_css_class(css);
-    m_banner_text.set_text(text);
+    widgets::show_status(m_banner_text, text, css);
     m_banner.set_visible(!text.empty());
 }
 
@@ -278,9 +273,9 @@ void Shell::repaint_files() {  // helper: the list from the model + row states
             case St::Queued:  status->set_text(kind == K::Seal ? "will seal" : "will open"); status->add_css_class("dim-label"); break;
             case St::Running: status->set_text(kind == K::Seal ? "sealing…" : "opening…"); break;
             case St::Done:
-                status->set_text(kind == K::Seal ? "sealed → " + fs::path(st.out).filename().string()
-                                                 : "opened → " + fs::path(st.out).filename().string());
-                status->add_css_class("success");
+                status->set_markup(widgets::ok_mark() + Glib::Markup::escape_text(
+                    kind == K::Seal ? "sealed → " + fs::path(st.out).filename().string()
+                                    : "opened → " + fs::path(st.out).filename().string()));
                 status->set_tooltip_text(st.out);
                 break;
             case St::Failed:
@@ -336,8 +331,8 @@ void Shell::repaint_keys() {  // helper: the Keys page
         } else {
             bool here = false;
             for (const auto& t : toks) here = here || t.serial == e.serial;
-            where->set_text(here ? "plugged in" : (tok_err.empty() ? "not plugged in" : "can't check"));
-            where->add_css_class(here ? "success" : "dim-label");
+            if (here) where->set_markup(widgets::ok_mark() + "plugged in");
+            else { where->set_text(tok_err.empty() ? "not plugged in" : "can't check"); where->add_css_class("dim-label"); }
             if (!tok_err.empty()) where->set_tooltip_text(tok_err);
         }
         row->append(*icon);

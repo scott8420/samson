@@ -20,6 +20,8 @@
 #include <gtkmm/stack.h>
 #include <gtkmm/stacksidebar.h>
 
+#include <string>
+
 // The wrapper aliases. Widen on demand, not for symmetry (CANON). Each line is
 // the whole cost of making a GTK widget name-mandatory in Samson's app code.
 namespace samson::widgets {
@@ -42,5 +44,11 @@ using ScrolledWindow = Named<Gtk::ScrolledWindow>;
 using SearchEntry    = Named<Gtk::SearchEntry>;   // s006
 using Stack          = Named<Gtk::Stack>;
 using StackSidebar   = Named<Gtk::StackSidebar>;
+
+// A status line. "success" is the label's ordinary colour with a green
+// check in front (Scott, s006: green text was too dark to read); the other
+// classes ("error", "warning", "dim-label") colour the line.
+inline std::string ok_mark() { return "<span foreground='#2ec27e' weight='bold'>✓</span> "; }
+void show_status(Gtk::Label& l, const std::string& text, const char* css);
 
 }  // namespace samson::widgets

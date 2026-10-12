@@ -619,10 +619,7 @@ Gtk::Window* ArchivePage::window() {
 }
 
 void ArchivePage::status(const std::string& text, const char* css) {
-    for (const char* c : {"error", "warning", "success", "dim-label"}) m_status.remove_css_class(c);
-    m_status.add_css_class(css);
-    m_status.set_text(text);
-    m_status.set_visible(!text.empty());
+    widgets::show_status(m_status, text, css);
 }
 
 void ArchivePage::repaint() {

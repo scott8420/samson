@@ -346,7 +346,7 @@ void RestorePage::on_event(const core::RunEvent& e) {
                                ? name + ": every part present, right size, checksum matches" + took + "."
                                : name + ": the seal opened and every file read back as listed" + took + ".",
                            "success");
-                    m_result[m_run_dir] = {k == Kind::Verify ? "✓ parts verified" : "✓ deep verified", ""};
+                    m_result[m_run_dir] = {k == Kind::Verify ? "parts verified" : "deep verified", "success"};
                 } else {
                     std::string t = name + " has a problem:";
                     for (std::size_t i = 0; i < m_verify_res->problems.size() && i < 5; ++i) t += "\n  " + m_verify_res->problems[i];
@@ -441,10 +441,7 @@ const ar::SetInfo* RestorePage::selected() const {
 Gtk::Window* RestorePage::window() { return dynamic_cast<Gtk::Window*>(get_root()); }
 
 void RestorePage::status(const std::string& text, const char* css) {
-    for (const char* c : {"error", "warning", "success", "dim-label"}) m_status.remove_css_class(c);
-    m_status.add_css_class(css);
-    m_status.set_text(text);
-    m_status.set_visible(!text.empty());
+    widgets::show_status(m_status, text, css);
 }
 
 void RestorePage::repaint() {
@@ -476,8 +473,9 @@ void RestorePage::repaint() {
         box->append(*text);
         auto it = m_result.find(s.dir.string());
         if (it != m_result.end()) {
-            auto r = Gtk::make_managed<Gtk::Label>(it->second.first);
-            if (!it->second.second.empty()) r->add_css_class(it->second.second.c_str());
+            auto r = Gtk::make_managed<Gtk::Label>();
+            if (it->second.second == "success") r->set_markup(widgets::ok_mark() + it->second.first);
+            else { r->set_text(it->second.first); r->add_css_class(it->second.second.c_str()); }
             box->append(*r);
         }
         row->set_child(*box);

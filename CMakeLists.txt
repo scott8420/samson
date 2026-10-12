@@ -139,6 +139,7 @@ add_executable(samson
     src/App.cpp
     # s006: the Archive page (profiles + Create), its own class beside Shell.
     src/ArchivePage.cpp
+    src/widgets_status.cpp
     # s006: Check & Restore -- the finished archives, and the listing window.
     src/RestorePage.cpp
     src/BrowseWindow.cpp
