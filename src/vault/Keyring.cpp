@@ -1,6 +1,8 @@
 #include "vault/Keyring.hpp"
 #include "vault/Error.hpp"
 
+#include <algorithm>
+
 #include <json.hpp>
 
 #include <fcntl.h>
@@ -82,6 +84,17 @@ bool Keyring::remove(const std::string& fp) {
     const auto n = m_e.size();
     std::erase_if(m_e, [&](const KeyEntry& e) { return e.key.fingerprint_hex() == fp; });
     return m_e.size() != n;
+}
+
+void Keyring::insert(std::size_t at, KeyEntry e) {
+    if (find(e.key)) throw Error(Errc::Keyring, "that key is already in the keyring");
+    m_e.insert(m_e.begin() + static_cast<std::ptrdiff_t>(std::min(at, m_e.size())), std::move(e));
+}
+
+std::size_t Keyring::index_of(const std::string& fp) const {
+    for (std::size_t i = 0; i < m_e.size(); ++i)
+        if (m_e[i].key.fingerprint_hex() == fp) return i;
+    return static_cast<std::size_t>(-1);
 }
 
 const KeyEntry* Keyring::find(const PublicKey& k) const {

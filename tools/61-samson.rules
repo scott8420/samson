@@ -1,7 +1,18 @@
 # Samson containers: GNOME must not automount them -- Samson mounts them
-# itself. GNOME's automount raced Samson's unlock and asked for a password
-# ("Authentication is required to mount /dev/mapper/samson", s007).
-# udisks names an unlocked container /dev/mapper/<LUKS label>, and Samson
-# labels every container "samson-<uuid8>" (older test ones: "samson").
-# Install once: tools/install-udev-rule.sh
+# itself, quietly. GNOME's automount raced Samson's unlock and asked for a
+# password ("Authentication is required to mount /dev/mapper/samson", s007).
+# Install once (again after any change here): tools/install-udev-rule.sh
+#
+# 1. The loop disk behind a container (s008, found with busctl monitor):
+#    gvfs-udisks2-volume-monitor automounts ANY loop disk the logged-in user
+#    set up, whatever UDISKS_AUTO says -- and its mount is the one that asked
+#    (polkit action filesystem-mount-system). gvfs skips a disk udisks marks
+#    Ignore ("Block:Ignore trumps everything"), so GNOME never sees the locked
+#    container as a volume and never mounts it. Samson's own calls to udisks
+#    are unaffected (hints only steer desktop UIs). Once Samson has mounted it,
+#    the mount under /run/media/$USER still shows in Files.
+SUBSYSTEM=="block", KERNEL=="loop*", ATTR{loop/backing_file}=="*.samson", ENV{UDISKS_IGNORE}="1"
+#
+# 2. The unlocked disk: udisks names it /dev/mapper/<LUKS label>, and Samson
+#    labels every container "samson-<uuid8>" (older test ones: "samson").
 SUBSYSTEM=="block", ENV{DM_NAME}=="samson*", ENV{UDISKS_AUTO}="0"

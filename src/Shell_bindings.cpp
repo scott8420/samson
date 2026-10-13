@@ -21,6 +21,9 @@ void Shell::bind_actions() {  // bindings
     m_act_lock   = add_action("lock", sigc::mem_fun(*this, &Shell::on_lock));
     add_action("refresh-keys", sigc::mem_fun(*this, &Shell::on_refresh_keys));
     add_action("test-keys", sigc::mem_fun(*this, &Shell::on_test_keys));
+    add_action("add-paper", sigc::mem_fun(*this, &Shell::on_add_paper));
+    add_action("keys-help", sigc::mem_fun(*this, &Shell::on_keys_help));
+    add_action("setup-yubikey", sigc::mem_fun(*this, &Shell::on_setup_yubikey));
     m_act_undo = add_action("undo", sigc::mem_fun(*this, &Shell::on_undo));
     m_act_redo = add_action("redo", sigc::mem_fun(*this, &Shell::on_redo));
     add_action("about", sigc::mem_fun(*this, &Shell::on_about));

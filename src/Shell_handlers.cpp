@@ -1,4 +1,8 @@
 #include "Shell.hpp"
+#include "PaperKeyDialog.hpp"
+#include "KeysHelp.hpp"
+#include "KeyGuide.hpp"
+#include <glibmm/markup.h>
 #include "ContainersPage.hpp"
 #include "AboutWindow.hpp"
 #include "ArchivePage.hpp"
@@ -153,6 +157,11 @@ void Shell::on_undo() {  // handler
     if (m_runner.running()) return;
     if (on_archive_page()) { m_archive->undo(); return; }
     if (on_containers_page()) { m_containers->undo(); return; }
+    if (on_keys_page()) {
+        const auto k = m_keys_journal.undo();
+        if (k.done) { sync_ring(); m_keys_result.set_text("Undid: " + k.label); m_keys_result.set_visible(true); }
+        return;
+    }
     const auto r = m_journal.undo();
     if (!r.done) return;
     m_sel = r.selection;
@@ -164,11 +173,76 @@ void Shell::on_redo() {  // handler
     if (m_runner.running()) return;
     if (on_archive_page()) { m_archive->redo(); return; }
     if (on_containers_page()) { m_containers->redo(); return; }
+    if (on_keys_page()) {
+        const auto k = m_keys_journal.redo();
+        if (k.done) { sync_ring(); m_keys_result.set_text("Redid: " + k.label); m_keys_result.set_visible(true); }
+        return;
+    }
     const auto r = m_journal.redo();
     if (!r.done) return;
     m_sel = r.selection;
     banner("Redid: " + r.label, "dim-label");
     queue_repaint();
+}
+
+void Shell::on_add_paper() {  // handler
+    if (!m_paper) m_paper = std::make_unique<PaperKeyDialog>();
+    m_paper->start(*this, [this](v::KeyEntry e) {
+        load_keys();   // what is on disk now (a terminal may have changed it)
+        if (core::ring::add(m_keys_journal, m_keys_store, e)) {
+            if (auto lg = log::get(log::Area::Keys)) lg->info("paper key added {}", e.key.fingerprint_hex());
+            m_keys_result.set_markup(widgets::ok_mark() + "Paper key added. Keep the paper in the safe.");
+        } else {
+            m_keys_result.set_text("The keyring already has a paper key -- nothing changed.");
+        }
+        m_keys_result.set_visible(true);
+        sync_ring();
+    });
+}
+
+void Shell::on_keys_help() {  // handler
+    if (!m_keys_help) m_keys_help = std::make_unique<KeysHelp>(*this);
+    m_keys_help->present();
+}
+
+void Shell::on_setup_yubikey() {  // handler
+    load_keys();
+    if (!m_guide) m_guide = std::make_unique<KeyGuide>(*this, m_mod);
+    m_guide->start(m_ring, [this](v::KeyEntry e) {
+        load_keys();
+        if (core::ring::add(m_keys_journal, m_keys_store, e)) {
+            if (auto lg = log::get(log::Area::Keys)) lg->info("yubikey added {} {}", e.serial, e.key.fingerprint_hex());
+            m_keys_result.set_markup(widgets::ok_mark() + Glib::Markup::escape_text("YubiKey " + e.label + " added."));
+        } else {
+            m_keys_result.set_text("That key was already in the keyring -- nothing changed.");
+        }
+        m_keys_result.set_visible(true);
+        sync_ring();
+    });
+}
+
+void Shell::on_remove_key(const std::string& fp) {  // handler
+    auto cur = m_keys_store.get(fp);
+    if (!cur) return;
+    const std::string what = core::ring::describe(cur->entry);
+    auto dlg = Gtk::AlertDialog::create("Remove " + what + " from the keyring?");
+    dlg->set_detail("Files sealed before still open with the other keys, and with this one. Until a replacement is "
+                    "added, Samson will not seal anything new -- it wants both YubiKeys and the paper key.\n\n"
+                    "Nothing on the YubiKey or the paper changes. Ctrl+Z puts it back.");
+    dlg->set_buttons({"Cancel", "Remove"});
+    dlg->set_cancel_button(0);
+    dlg->set_default_button(0);
+    dlg->choose(*this, [this, dlg, fp, what](const Glib::RefPtr<Gio::AsyncResult>& r) {
+        int pick = 0;
+        try { pick = dlg->choose_finish(r); } catch (const Glib::Error&) { pick = 0; }
+        if (pick != 1) return;
+        if (core::ring::remove(m_keys_journal, m_keys_store, fp)) {
+            if (auto lg = log::get(log::Area::Keys)) lg->info("removed {}", fp);
+            m_keys_result.set_text("Removed " + what + ". Ctrl+Z puts it back.");
+            m_keys_result.set_visible(true);
+        }
+        sync_ring();
+    });
 }
 
 void Shell::on_about() {  // handler

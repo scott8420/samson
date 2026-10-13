@@ -2,6 +2,7 @@
 #include "widgets/Widgets.hpp"
 #include "core/Files.hpp"
 #include "core/Runner.hpp"
+#include "core/Ring.hpp"
 #include "vault/Keyring.hpp"
 #include "vault/Pkcs11.hpp"
 
@@ -50,6 +51,9 @@ class SecretDialog;
 class ArchivePage;
 class RestorePage;
 class ContainersPage;
+class PaperKeyDialog;
+class KeysHelp;
+class KeyGuide;
 
 class Shell : public Gtk::ApplicationWindow {
 public:
@@ -83,6 +87,10 @@ private:
     void on_lock();                              // category: handler: forget the unlocked key
     void on_refresh_keys();                      // category: handler: re-read keyring + tokens
     void on_test_keys();                         // category: handler: seal + open a test with the key
+    void on_add_paper();                         // category: handler: the paper key, in a dialog (s008)
+    void on_keys_help();                         // category: handler: How Samson's Keys Work (s008)
+    void on_setup_yubikey();                     // category: handler: the Set Up a YubiKey guide (s008)
+    void on_remove_key(const std::string& fp);   // category: handler: Remove from the keyring, asks first (s008)
     void on_undo();                              // category: handler
     void on_redo();                              // category: handler
     void on_about();                             // category: handler
@@ -107,6 +115,8 @@ private:
     bool focus_is_text() const;                  // category: helper
     bool on_archive_page() const;                // category: helper: Undo goes to its journal
     bool on_containers_page() const;             // category: helper: ... and this one to its own
+    bool on_keys_page() const;                   // category: helper: ... and the Keys page to the keyring's (s008)
+    void sync_ring();                            // category: helper: m_ring := the store's, after a step
     bool on_close_request_shell();               // category: handler: X / Quit -- ask if a run is going
     std::vector<std::string> selected_ids() const;   // category: helper
 
@@ -143,6 +153,9 @@ private:
     widgets::Button  m_keys_test;
     widgets::Button  m_keys_lock;
     widgets::Label   m_keys_result;    // the key test says how it went HERE, where it was pressed
+    widgets::Button  m_keys_setup;     // Set Up a YubiKey... (s008)
+    widgets::Button  m_keys_paper;     // Add Paper Key... (s008)
+    widgets::Button  m_keys_howto;     // How Keys Work (s008)
 
     // The list (journaled) and each row's run state (not journaled: a run
     // writes new files on disk, not the list).
@@ -169,6 +182,10 @@ private:
     std::filesystem::path m_open_dir;
 
     // Keys. The identity is held for the session (one PIN) until Lock.
+    // The keyring is a journaled store (s008): Add / Remove go through
+    // m_keys_journal; m_ring is its copy for the readers (unlock, seal).
+    core::Ring                             m_keys_store;
+    core::RingJournal                      m_keys_journal{m_keys_store};
     vault::Keyring                         m_ring;
     std::string                            m_keys_error;     // keyring unreadable
     std::string                            m_module_error;   // libykcs11 not loadable
@@ -184,6 +201,9 @@ private:
     std::unique_ptr<AboutWindow>     m_about;
     std::unique_ptr<ShortcutsDialog> m_shortcuts;
     std::unique_ptr<SecretDialog>    m_secret;
+    std::unique_ptr<PaperKeyDialog>  m_paper;
+    std::unique_ptr<KeysHelp>        m_keys_help;
+    std::unique_ptr<KeyGuide>        m_guide;
     std::unique_ptr<ArchivePage>     m_archive;
     std::unique_ptr<RestorePage>     m_restore;
     std::unique_ptr<ContainersPage>  m_containers;

@@ -17,6 +17,8 @@
 #include "core/Files.hpp"
 #include "core/Profiles.hpp"
 #include "core/Boxes.hpp"
+#include "core/Ring.hpp"
+#include "vault/Keys.hpp"
 #include "core/Runner.hpp"
 #include "vault/Seal.hpp"
 #include "core/Undo.hpp"
@@ -708,6 +710,77 @@ int main() {
             Fix x(file);
             x.b.put("/stray.samson", Boxes::Value{0});
             check("boxes gate: a write around the door is a stray", x.b.strays() == 1);
+        }
+        fs::remove_all(dir);
+    }
+
+    // ── Ring: the keyring as an undoable store (s008, the Keys page) ──────
+    {
+        namespace fs = std::filesystem;
+        namespace v = samson::vault;
+        using core::Ring;
+        using core::RingJournal;
+        namespace rg = core::ring;
+        const fs::path dir = fs::temp_directory_path() / "samson_ring_selftest";
+        const fs::path file = dir / "keyring.json";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        struct Fix {
+            Ring r; RingJournal j{r};
+            explicit Fix(const fs::path& f) : r(f) {
+                r.load();
+                r.set_door([this] { return j.open(); });
+            }
+        };
+        auto ka = v::SoftwareKey::generate(), kb = v::SoftwareKey::generate(), kp = v::SoftwareKey::generate(),
+             kp2 = v::SoftwareKey::generate();
+        const v::KeyEntry A{v::KeyKind::Piv, "5C NFC", "10000001", ka->public_key(), "2026-10-11"};
+        const v::KeyEntry B{v::KeyKind::Piv, "5Ci", "10000002", kb->public_key(), "2026-10-11"};
+        const v::KeyEntry P{v::KeyKind::Recovery, "Paper", "", kp->public_key(), "2026-10-11"};
+        const v::KeyEntry P2{v::KeyKind::Recovery, "Paper 2", "", kp2->public_key(), "2026-10-12"};
+        auto disk = [&] { Ring d(file); d.load(); return d; };
+        {
+            Fix x(file);
+            check("ring: empty to start", x.r.ids().empty());
+            check("ring: three adds, three steps", rg::add(x.j, x.r, A) && rg::add(x.j, x.r, B) && rg::add(x.j, x.r, P) &&
+                                                       x.j.size() == 3);
+            check("ring: the same key twice is no step", !rg::add(x.j, x.r, A) && x.j.size() == 3);
+            check("ring: a second paper key is refused", !rg::add(x.j, x.r, P2) && x.j.size() == 3);
+            check("ring: label names the key", x.j.undo_label() == "Add the paper key", x.j.undo_label());
+            check("ring: disk says the same", disk().ids() == x.r.ids());
+            const auto order = x.r.ids();
+            check("ring: remove the 5C NFC", rg::remove(x.j, x.r, A.key.fingerprint_hex()) && x.r.ids().size() == 2);
+            check("ring: label", x.j.undo_label() == "Remove YubiKey 5C NFC", x.j.undo_label());
+            x.j.undo();
+            const Ring d = disk();
+            const auto* back = d.keyring().find(A.key);
+            check("ring: undo puts it back IN PLACE, label + serial + date, on disk",
+                  x.r.ids() == order && d.ids() == order && back && back->label == "5C NFC" &&
+                      back->serial == "10000001" && back->added == "2026-10-11");
+            x.j.redo();
+            check("ring: redo removes again", x.r.ids().size() == 2 && !disk().keyring().find(A.key));
+            check("ring: remove of a key not there is no step", !rg::remove(x.j, x.r, "0011223344556677"));
+            check("ring: nothing went around the door", x.r.strays() == 0);
+        }
+        for (const auto& vb : rg::verbs()) {
+            fs::remove(file);
+            Fix x(file);
+            rg::add(x.j, x.r, A);
+            x.j.clear();
+            const auto before = x.r.ids();
+            vb.run(x.j, x.r, A.key.fingerprint_hex());
+            const auto after = x.r.ids();
+            check("ring gate/" + vb.name + ": through the one door", x.r.strays() == 0);
+            check("ring gate/" + vb.name + ": is a step", x.j.size() == 1 && after != before);
+            x.j.undo();
+            check("ring gate/" + vb.name + ": undo puts it back, on disk too", x.r.ids() == before && disk().ids() == before);
+            x.j.redo();
+            check("ring gate/" + vb.name + ": redo reproduces it", x.r.ids() == after);
+        }
+        {
+            Fix x(file);
+            x.r.put("stray", std::nullopt);
+            check("ring gate: a write around the door is a stray", x.r.strays() == 1);
         }
         fs::remove_all(dir);
     }

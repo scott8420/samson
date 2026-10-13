@@ -7,6 +7,8 @@
 //   samson-cli keys add-yubikey --serial N [--label NAME]
 //   samson-cli keys remove FINGERPRINT
 //   samson-cli keys test [--recovery]
+//   samson-cli keys setup --serial N --label NAME [--test-slot]   (s008: the guided setup, in a terminal)
+//   samson-cli keys yubikeys          (s008: each plugged-in key's PIV state; asks nothing, changes nothing)
 //   samson-cli seal FILE...
 //   samson-cli open FILE.smsn... [--recovery] [-o DIR]
 //   samson-cli inspect FILE.smsn...
@@ -30,6 +32,7 @@
 #include "vault/Error.hpp"
 #include "vault/Keyring.hpp"
 #include "vault/Pkcs11.hpp"
+#include "vault/Piv.hpp"
 #include "vault/Recovery.hpp"
 #include "vault/Seal.hpp"
 
@@ -40,6 +43,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <iostream>
@@ -274,6 +278,165 @@ int keys_remove(Ctx& c, const Args& a) {
     c.ring.save(c.keyring_path);
     std::cout << "removed " << a.pos[2] << "\n";
     print_status(c.ring);
+    return 0;
+}
+
+// The guided setup in a terminal (s008) -- the same steps the Keys guide
+// takes in the window. --test-slot runs the make-a-key path in retired slot
+// 20 instead of 9d and leaves the keyring alone: a real-key test that cannot
+// hurt the Samson key.
+int keys_setup(Ctx& c, const Args& a) {
+    namespace piv = v::piv;
+    const std::string serial_s = a.get("--serial");
+    if (serial_s.empty()) throw std::runtime_error("--serial is required (samson-cli keys yubikeys lists them)");
+    const std::uint32_t serial = static_cast<std::uint32_t>(std::stoul(serial_s));
+    const bool test = a.flag("--test-slot");
+    const std::string label = a.get("--label", "YubiKey " + serial_s);
+    const std::uint8_t slot = test ? piv::kSlotTest : piv::kSlotSamson;
+    auto lib = piv::Library::load();
+    auto st = lib->find(serial);
+    if (!st) throw v::Error(v::Errc::Token, "YubiKey " + serial_s + " is not plugged in");
+    const bool ring_has = st->slot9d_key && c.ring.find(*st->slot9d_key);
+    if (!test && st->slot9d_used == piv::Tri::Yes) {
+        if (ring_has) { std::cout << "YubiKey " << serial_s << " is already set up for Samson.\n"; return 0; }
+        std::cerr << "Slot 9d on YubiKey " << serial_s << " already holds a key, and Samson never overwrites it.\n"
+                  << (st->slot9d_key ? "If it is a Samson key, add it:  samson-cli keys add-yubikey --serial " + serial_s + "\n"
+                                     : "");
+        return 1;
+    }
+    auto ask_new = [&](const std::string& what) {
+        for (;;) {
+            v::Secret a1 = read_secret("New " + what + " (6 to 8 characters): ");
+            v::Secret a2 = read_secret("The new " + what + " again: ");
+            const bool same = a1.size() == a2.size() && std::equal(a1.data(), a1.data() + a1.size(), a2.data());
+            if (!same) { std::cerr << "They differ -- again.\n"; continue; }
+            if (a1.size() < 6 || a1.size() > 8) { std::cerr << "6 to 8 characters -- again.\n"; continue; }
+            return a1;
+        }
+    };
+    auto lit = [](const char* s) { return v::Secret(reinterpret_cast<const std::uint8_t*>(s), std::strlen(s)); };
+
+    auto ses = piv::Session::open(lib, serial);
+    std::cout << "YubiKey " << serial_s << (test ? "  -- TEST MODE: retired slot 20, slot 9d and the keyring untouched" : "")
+              << "\n";
+    // 1. PIN
+    v::Secret pin;
+    if (st->pin_default == piv::Tri::Yes) {
+        std::cout << "1. The PIN is still the factory one. Choose your own -- you type it every time you open.\n";
+        pin = ask_new("PIN");
+        ses->change_pin(lit(piv::kFactoryPin), pin);
+        std::cout << "   PIN changed.\n";
+    } else {
+        std::cout << "1. PIN: already yours.\n";
+        pin = read_secret("   PIN for YubiKey " + serial_s + ": ");
+    }
+    ses->verify_pin(pin);
+    // 2. PUK
+    if (st->puk_default == piv::Tri::Yes) {
+        std::cout << "2. The PUK (unlocks a PIN typed wrong 3 times) is still the factory one. Choose your own\n"
+                     "   and keep it with the paper key.\n";
+        v::Secret puk = ask_new("PUK");
+        ses->change_puk(lit(piv::kFactoryPuk), puk);
+        std::cout << "   PUK changed.\n";
+    } else {
+        std::cout << "2. PUK: " << (st->puk_default == piv::Tri::No ? "already yours.\n" : "not reported by this key; left as it is.\n");
+    }
+    // 3. Management key
+    auto how = ses->authenticate();
+    if (how == piv::Session::Mgm::None) {
+        std::string hex = read_line("3. Management key (48 hex digits -- the one you set with ykman): ", true);
+        v::Bytes b;
+        {
+            std::string h;
+            for (char ch : hex) if (std::isxdigit(static_cast<unsigned char>(ch))) h += ch;
+            for (std::size_t i = 0; i + 1 < h.size(); i += 2) b.push_back(static_cast<std::uint8_t>(std::stoi(h.substr(i, 2), nullptr, 16)));
+            std::fill(h.begin(), h.end(), '\0');
+        }
+        std::fill(hex.begin(), hex.end(), '\0');
+        v::Secret m(b.data(), b.size());
+        std::fill(b.begin(), b.end(), 0);
+        how = ses->authenticate(&m);
+        if (how == piv::Session::Mgm::None) throw v::Error(v::Errc::Token, "that management key is not this YubiKey's");
+    }
+    if (how == piv::Session::Mgm::Protected) {
+        std::cout << "3. Management key: already random and kept on the key behind your PIN.\n";
+    } else {
+        std::cout << "3. Management key: " << (how == piv::Session::Mgm::Factory ? "still the factory one" : "typed by hand")
+                  << " -- replacing it with a random one, kept on the key behind your PIN...\n";
+        ses->protect_new_management_key();
+        std::cout << "   done.\n";
+    }
+    // 4. The key
+    std::cout << "4. Making the Samson key ON the YubiKey (P-256, PIN once, touch cached)...\n";
+    const v::PublicKey pub = ses->generate(slot, "Samson " + label + " " + serial_s,
+                                           [] { std::cerr << "   touch the YubiKey when it blinks...\n"; });
+    std::cout << "   key " << pub.fingerprint_hex() << ", certificate stored.\n";
+    // 5. Prove it: ECDH on the key against a fresh software key.
+    auto eph = v::SoftwareKey::generate();
+    const bool ok = v::hex_encode(ses->ecdh(slot, eph->public_key()).data(), 32) ==
+                    v::hex_encode(eph->ecdh(pub).data(), 32);
+    if (!ok) throw v::Error(v::Errc::Token, "ECDH check failed on YubiKey " + serial_s);
+    std::cout << "5. Checked: the YubiKey opens what is sealed to it (ECDH verified).\n";
+    ses.reset();
+    if (test) {
+        std::cout << "Test passed. Slot 9d and the keyring were not touched.\n";
+        return 0;
+    }
+    // 6. Through PKCS#11 too (what Seal / Open use), then the keyring.
+    auto toks = c.module().tokens();
+    const p11::Token* tok = nullptr;
+    for (const auto& t : toks) if (t.serial == serial_s) tok = &t;
+    if (!tok) throw v::Error(v::Errc::Token, "the key was made, but PKCS#11 does not see YubiKey " + serial_s + seen(toks));
+    auto id = p11::TokenIdentity::open(c.mod, *tok, pub, pin);
+    pin.wipe();
+    id->before_use = [] { std::cerr << "   touch the YubiKey if it blinks...\n"; };
+    auto eph2 = v::SoftwareKey::generate();
+    if (v::hex_encode(id->ecdh(eph2->public_key()).data(), 32) != v::hex_encode(eph2->ecdh(pub).data(), 32))
+        throw v::Error(v::Errc::Token, "ECDH check through PKCS#11 failed on YubiKey " + serial_s);
+    c.ring.add({v::KeyKind::Piv, label, serial_s, pub, today()});
+    c.ring.save(c.keyring_path);
+    std::cout << "6. Added to the keyring as \"" << label << "\".\n";
+    print_status(c.ring);
+    return 0;
+}
+
+// Read-only: what each plugged-in YubiKey's PIV applet says about itself.
+// No PIN is asked and no try is spent (GET METADATA, firmware 5.3+).
+int keys_yubikeys(Ctx& c) {
+    namespace piv = v::piv;
+    auto lib = piv::Library::load();
+    auto keys = lib->scan();
+    if (keys.empty()) { std::cout << "no YubiKey plugged in\n"; return 1; }
+    auto changed = [](piv::Tri t) {
+        return t == piv::Tri::No ? "changed" : t == piv::Tri::Yes ? "FACTORY DEFAULT" : "unknown (firmware before 5.3)";
+    };
+    auto tries = [](const piv::Retries& r) {
+        return r.left < 0 ? std::string() : "  (" + std::to_string(r.left) + " of " + std::to_string(r.total) + " tries left)";
+    };
+    for (const auto& k : keys) {
+        std::cout << "YubiKey " << k.serial << "  firmware " << (k.firmware.empty() ? "?" : k.firmware) << "\n"
+                  << "  reader          " << k.reader << "\n"
+                  << "  PIN             " << changed(k.pin_default) << tries(k.pin_tries) << "\n"
+                  << "  PUK             " << changed(k.puk_default) << tries(k.puk_tries) << "\n"
+                  << "  management key  " << changed(k.mgm_default);
+        if (k.mgm_algorithm >= 0) {
+            const char* alg = k.mgm_algorithm == 0x03 ? "3DES" : k.mgm_algorithm == 0x08 ? "AES-128"
+                            : k.mgm_algorithm == 0x0a ? "AES-192" : k.mgm_algorithm == 0x0c ? "AES-256" : "?";
+            std::cout << ", " << alg;
+        }
+        std::cout << (k.mgm_protected == piv::Tri::Yes  ? ", stored on the key behind the PIN"
+                    : "") << "\n"
+                  << "  slot 9d         ";
+        if (k.slot9d_used == piv::Tri::No) std::cout << "empty\n";
+        else if (k.slot9d_used == piv::Tri::Unknown) std::cout << "unknown (firmware before 5.3)\n";
+        else if (!k.slot9d_key) std::cout << "holds a key (not P-256)\n";
+        else {
+            const auto* e = c.ring.find(*k.slot9d_key);
+            std::cout << "P-256 key " << k.slot9d_key->fingerprint_hex()
+                      << (e ? "  -- in the keyring as \"" + e->label + "\"" : "  -- NOT in the keyring") << "\n";
+        }
+        std::cout << "  ready for Samson: " << (k.ready() && k.slot9d_key ? "yes" : "no") << "\n";
+    }
     return 0;
 }
 
@@ -652,7 +815,7 @@ int container_add(const Args& a, bool add) {
 
 int usage() {
     std::cerr <<
-        "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery]\n"
+        "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery] | yubikeys | setup --serial N --label L [--test-slot]\n"
         "samson-cli seal FILE...\n"
         "samson-cli open FILE.smsn... [--recovery] [-o DIR]\n"
         "samson-cli inspect FILE.smsn...\n"
@@ -683,6 +846,8 @@ int main(int argc, char** argv) {
             if (sub == "add-yubikey") return keys_add_yubikey(c, a);
             if (sub == "remove") return keys_remove(c, a);
             if (sub == "test") return keys_test(c, a);
+            if (sub == "yubikeys") return keys_yubikeys(c);
+            if (sub == "setup") return keys_setup(c, a);
             return usage();
         }
         if (cmd == "seal") return seal(c, a);

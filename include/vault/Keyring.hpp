@@ -34,6 +34,8 @@ public:
     const std::vector<KeyEntry>& entries() const { return m_e; }
     void add(KeyEntry e);                            // throws Errc::Keyring on a duplicate key
     bool remove(const std::string& fp_hex);
+    void insert(std::size_t at, KeyEntry e);         // at > size: append (undo puts a key back in place)
+    std::size_t index_of(const std::string& fp_hex) const;   // npos if absent
     const KeyEntry* find(const PublicKey& k) const;
     std::vector<Recipient> recipients() const;
 private:

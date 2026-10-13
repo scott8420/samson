@@ -6,4 +6,4 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 sudo install -m 0644 "$here/61-samson.rules" /etc/udev/rules.d/61-samson.rules
 sudo udevadm control --reload
-echo "installed /etc/udev/rules.d/61-samson.rules"
+echo "installed /etc/udev/rules.d/61-samson.rules (takes effect at the next Open)"

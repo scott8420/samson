@@ -181,15 +181,19 @@ void Shell::build_keys_page() {  // zone: the Keys page
     m_keys_result.set_visible(false);
     m_keys_page.append(m_keys_result);
 
-    auto setup = Gtk::make_managed<Gtk::Label>();
-    setup->set_xalign(0.0f);
-    setup->set_wrap(true);
-    setup->add_css_class("dim-label");
+    // Setting keys up, in the window (s008 -- was two terminal commands).
+    auto setup = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
     setup->set_margin_top(12);
-    setup->set_markup(
-        "Keys are set up once, from a terminal:\n"
-        "<tt>tools/yubikey-setup.sh SERIAL LABEL</tt>  for each YubiKey, then\n"
-        "<tt>samson-cli keys add-recovery</tt>  for the paper key.");
+    m_keys_setup.set_label("Set Up a YubiKey…");
+    m_keys_setup.set_action_name("win.setup-yubikey");
+    m_keys_setup.set_tooltip_text("Samson walks you through it: PIN, PUK, the key made on the YubiKey, a check");
+    m_keys_paper.set_label("Add Paper Key…");
+    m_keys_paper.set_action_name("win.add-paper");
+    m_keys_howto.set_label("How Keys Work");
+    m_keys_howto.set_action_name("win.keys-help");
+    setup->append(m_keys_setup);
+    setup->append(m_keys_paper);
+    setup->append(m_keys_howto);
     m_keys_page.append(*setup);
 
     m_stack.add(m_keys_page, "keys", "Keys");

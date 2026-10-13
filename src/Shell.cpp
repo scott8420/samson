@@ -1,4 +1,7 @@
 #include "Shell.hpp"
+#include "PaperKeyDialog.hpp"
+#include "KeysHelp.hpp"
+#include "KeyGuide.hpp"
 #include "ContainersPage.hpp"
 #include <gio/gio.h>
 #include "AboutWindow.hpp"
@@ -39,7 +42,10 @@ Shell::Shell()
       m_keys_refresh("keys.refresh"),
       m_keys_test("keys.test"),
       m_keys_lock("keys.lock"),
-      m_keys_result("keys.result") {
+      m_keys_result("keys.result"),
+      m_keys_setup("keys.setup"),
+      m_keys_paper("keys.paper"),
+      m_keys_howto("keys.howto") {
     set_name("shell.window");
 }
 

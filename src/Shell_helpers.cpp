@@ -28,9 +28,10 @@ namespace p11 = samson::vault::pkcs11;
 
 // ── keys ────────────────────────────────────────────────────────────────────
 void Shell::load_keys() {  // helper
-    m_keys_error.clear();
-    try { m_ring = v::Keyring::load(v::Keyring::default_path()); }
-    catch (const std::exception& e) { m_ring = {}; m_keys_error = e.what(); }
+    m_keys_store.set_door([this] { return m_keys_journal.open(); });
+    m_keys_store.load();
+    m_ring = m_keys_store.keyring();
+    m_keys_error = m_keys_store.load_error();
     if (!m_mod) {
         m_module_error.clear();
         try { m_mod = p11::Module::load(p11::default_module()); }
@@ -336,9 +337,17 @@ void Shell::repaint_keys() {  // helper: the Keys page
             else { where->set_text(tok_err.empty() ? "not plugged in" : "can't check"); where->add_css_class("dim-label"); }
             if (!tok_err.empty()) where->set_tooltip_text(tok_err);
         }
+        auto rm = Gtk::make_managed<Gtk::Button>();
+        rm->set_icon_name("user-trash-symbolic");
+        rm->add_css_class("flat");
+        rm->set_valign(Gtk::Align::CENTER);
+        rm->set_tooltip_text("Remove from the keyring… (Ctrl+Z puts it back)");
+        rm->set_name("keys.remove." + e.key.fingerprint_hex());
+        rm->signal_clicked().connect([this, fp = e.key.fingerprint_hex()] { on_remove_key(fp); });
         row->append(*icon);
         row->append(*text);
         row->append(*where);
+        row->append(*rm);
         m_keys_list.append(*row);
     }
     std::string status;
@@ -349,6 +358,11 @@ void Shell::repaint_keys() {  // helper: the Keys page
     if (!m_module_error.empty()) status += "\n<span size='small'>" + Glib::Markup::escape_text(m_module_error) + "</span>";
     m_keys_status.set_markup(status);
     m_keys_list.set_visible(!m_ring.entries().empty());
+    bool has_paper = false;
+    for (const auto& e : m_ring.entries()) has_paper = has_paper || e.kind == v::KeyKind::Recovery;
+    m_keys_paper.set_sensitive(!has_paper);
+    m_keys_paper.set_tooltip_text(has_paper ? "The keyring has its paper key. To replace it, remove the old one first."
+                                            : "Make the paper recovery key: written by hand, kept in the safe");
     m_keys_unlocked.set_text(m_identity ? "Unlocked: " + m_identity_label + " -- until Lock or Quit."
                                         : "Locked. Opening a file will ask for a YubiKey PIN or the paper code.");
 }
@@ -374,9 +388,9 @@ void Shell::update_actions() {  // helper: what can be pressed now
     if (m_act_cancel) m_act_cancel->set_enabled(running && !m_task_is_test);
     if (m_act_show)   m_act_show->set_enabled(m_opened_any && !m_open_dir.empty());
     if (m_act_lock)   m_act_lock->set_enabled(m_identity && !running);
-    const bool arch = on_archive_page(), boxes = on_containers_page();
-    if (m_act_undo)   m_act_undo->set_enabled(!running && (arch ? m_archive->journal().can_undo() : boxes ? m_containers->journal().can_undo() : m_journal.can_undo()));
-    if (m_act_redo)   m_act_redo->set_enabled(!running && (arch ? m_archive->journal().can_redo() : boxes ? m_containers->journal().can_redo() : m_journal.can_redo()));
+    const bool arch = on_archive_page(), boxes = on_containers_page(), keys = on_keys_page();
+    if (m_act_undo)   m_act_undo->set_enabled(!running && (arch ? m_archive->journal().can_undo() : boxes ? m_containers->journal().can_undo() : keys ? m_keys_journal.can_undo() : m_journal.can_undo()));
+    if (m_act_redo)   m_act_redo->set_enabled(!running && (arch ? m_archive->journal().can_redo() : boxes ? m_containers->journal().can_redo() : keys ? m_keys_journal.can_redo() : m_journal.can_redo()));
     if (m_archive) m_archive->refresh();
     if (m_containers) m_containers->refresh();
     if (m_restore) m_restore->refresh();
@@ -391,14 +405,27 @@ bool Shell::on_archive_page() const {  // helper
     return m_archive && const_cast<widgets::Stack&>(m_stack).get_visible_child() == m_archive.get();
 }
 
+bool Shell::on_keys_page() const {  // helper
+    return const_cast<widgets::Stack&>(m_stack).get_visible_child() == &m_keys_page;
+}
+
+void Shell::sync_ring() {  // helper
+    m_ring = m_keys_store.keyring();
+    if (!m_keys_store.last_error().empty())
+        alert("The keyring could not be saved", m_keys_store.last_error());
+    repaint_keys();
+    update_undo_ui();
+    update_actions();
+}
+
 bool Shell::on_containers_page() const {  // helper
     return m_containers && const_cast<widgets::Stack&>(m_stack).get_visible_child() == m_containers.get();
 }
 
 void Shell::update_undo_ui() {  // helper
-    const bool arch = on_archive_page(), boxes = on_containers_page();
-    const std::string u = arch ? m_archive->journal().undo_label() : boxes ? m_containers->journal().undo_label() : m_journal.undo_label();
-    const std::string r = arch ? m_archive->journal().redo_label() : boxes ? m_containers->journal().redo_label() : m_journal.redo_label();
+    const bool arch = on_archive_page(), boxes = on_containers_page(), keys = on_keys_page();
+    const std::string u = arch ? m_archive->journal().undo_label() : boxes ? m_containers->journal().undo_label() : keys ? m_keys_journal.undo_label() : m_journal.undo_label();
+    const std::string r = arch ? m_archive->journal().redo_label() : boxes ? m_containers->journal().redo_label() : keys ? m_keys_journal.redo_label() : m_journal.redo_label();
     if (m_edit_menu) {
         m_edit_menu->remove_all();
         m_edit_menu->append(u.empty() ? "Undo" : "Undo " + u, "win.undo");

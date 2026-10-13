@@ -37,6 +37,7 @@ add_library(samson_core STATIC
     src/core/Profiles.cpp
     # s007: the containers list, journaled; put() writes through to disk.
     src/core/Boxes.cpp
+    src/core/Ring.cpp
 )
 target_include_directories(samson_core PUBLIC include)
 # s005: the Runner seals / opens, so the core sits on the vault (still GTK-free;
@@ -61,6 +62,8 @@ add_library(samson_vault STATIC
     src/vault/Keyring.cpp
     # The YubiKey via PKCS#11 (libykcs11, dlopen'd -- no link-time dep).
     src/vault/Pkcs11.cpp
+    # The YubiKey's PIV applet via libykpiv (dlopen'd too) -- the Keys guide (s008).
+    src/vault/Piv.cpp
 )
 target_include_directories(samson_vault PUBLIC include)
 target_include_directories(samson_vault PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)  # json.hpp, pkcs11.h
@@ -69,6 +72,12 @@ target_compile_options(samson_vault PRIVATE -Wall -Wextra)
 
 # Vault selftest: KATs, round trips, tamper cases, fail-closed files, and the
 # committed vectors (opened, never regenerated).
+# A pretend libykpiv for the Keys-guide tests (s008): SAMSON_YKPIV points
+# Samson at it, SAMSON_FAKE_YK at its state file. Never installed.
+add_library(fake_ykpiv SHARED tests/fake_ykpiv.cpp)
+target_include_directories(fake_ykpiv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_link_libraries(fake_ykpiv PRIVATE OpenSSL::Crypto)
+
 add_executable(samson_vault_selftest tests/vault_selftest.cpp)
 target_link_libraries(samson_vault_selftest PRIVATE samson_vault)
 target_include_directories(samson_vault_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
@@ -181,6 +190,10 @@ add_executable(samson
     src/AboutWindow.cpp
     src/ShortcutsDialog.cpp
     src/SecretDialog.cpp
+    # s008: the Keys page in the window -- paper key, help.
+    src/PaperKeyDialog.cpp
+    src/KeysHelp.cpp
+    src/KeyGuide.cpp
     src/Registry.cpp
     src/Log.cpp
 )

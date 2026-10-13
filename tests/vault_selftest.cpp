@@ -17,6 +17,7 @@
 #include "vault/Seal.hpp"
 #include "vault/Keyring.hpp"
 #include "vault/Recovery.hpp"
+#include "vault/Piv.hpp"
 
 #include <json.hpp>
 
@@ -436,6 +437,36 @@ int main() {
                 check(vec["file"].get<std::string>() + " opens with all 3 keys, sha256 matches", all, why);
             }
         }
+    }
+
+    // ── PIV metadata (s008): what GET METADATA's TLV says, parsed ─────────
+    {
+        namespace piv = samson::vault::piv;
+        // PIN, factory default, 3 of 3 tries left.
+        const std::uint8_t pin[] = {0x01, 0x01, 0xff, 0x05, 0x01, 0x01, 0x06, 0x02, 0x03, 0x03};
+        auto m = piv::parse_metadata(pin, sizeof pin);
+        check("piv: PIN metadata default=yes, 3/3", m.is_default == piv::Tri::Yes && m.retries.total == 3 &&
+                                                         m.retries.left == 3);
+        // Management key, AES-192, changed.
+        const std::uint8_t mgm[] = {0x01, 0x01, 0x0a, 0x02, 0x02, 0x00, 0x01, 0x05, 0x01, 0x00};
+        m = piv::parse_metadata(mgm, sizeof mgm);
+        check("piv: mgm metadata AES-192, default=no", m.algorithm == 0x0a && m.is_default == piv::Tri::No &&
+                                                            m.touch_policy == 1);
+        // A slot-9d key: P-256, PIN once, touch cached, generated; point inside 0x86.
+        auto k = v::SoftwareKey::generate();
+        const Bytes pt = k->public_key().uncompressed();
+        std::vector<std::uint8_t> d = {0x01, 0x01, 0x11, 0x02, 0x02, 0x02, 0x03, 0x03, 0x01, 0x01,
+                                       0x04, static_cast<std::uint8_t>(pt.size() + 2), 0x86,
+                                       static_cast<std::uint8_t>(pt.size())};
+        d.insert(d.end(), pt.begin(), pt.end());
+        m = piv::parse_metadata(d.data(), d.size());
+        check("piv: 9d metadata P-256, ONCE/CACHED, generated, point unwrapped",
+              m.algorithm == 0x11 && m.pin_policy == 2 && m.touch_policy == 3 && m.origin == 1 &&
+              v::PublicKey::from_sec1(Bytes(m.pubkey.begin(), m.pubkey.end())) == k->public_key());
+        const std::uint8_t cut[] = {0x06, 0x02, 0x03};
+        expect_err("piv: truncated metadata refused", Errc::Token, [&] { piv::parse_metadata(cut, sizeof cut); });
+        expect_err("piv: a missing libykpiv is a plain error", Errc::Token,
+                   [] { piv::Library::load("/nonexistent/libykpiv.so.2"); });
     }
 
     std::cout << "-----------------------------------------------\n"
