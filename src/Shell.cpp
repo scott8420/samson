@@ -1,4 +1,6 @@
 #include "Shell.hpp"
+#include "ContainersPage.hpp"
+#include <gio/gio.h>
 #include "AboutWindow.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
@@ -42,8 +44,15 @@ Shell::Shell()
 }
 
 Shell::~Shell() {
+    if (m_screen_sub) {
+        if (GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr)) {
+            g_dbus_connection_signal_unsubscribe(bus, m_screen_sub);
+            g_object_unref(bus);
+        }
+    }
     if (m_archive) m_archive->stop_run();   // a create in progress stops and deletes its half-made folder
     if (m_restore) m_restore->stop_run();   // a restore keeps what it had as .INCOMPLETE
+    if (m_containers) m_containers->stop_run();   // a container being made is removed
     m_runner.cancel();
     m_runner.join();   // the worker may hold m_identity: stop it first
 }
@@ -51,10 +60,12 @@ Shell::~Shell() {
 void Shell::build_ui() {
     build_shell();       // zone
     build_files_page();  // zone
+    build_containers_page(); // zone
     build_archive_page(); // zone
     build_restore_page(); // zone
     build_keys_page();   // zone
     bind_actions();      // bindings
+    watch_screen_lock(); // bindings
     load_keys();         // helper
     m_open_dir = core::default_open_dir();
     repaint_files();

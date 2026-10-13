@@ -6,7 +6,7 @@
 #
 #   tests/gui_archive_xvfb.sh [build-dir]   needs: xvfb, xdotool, imagemagick,
 #                                           softhsm2, opensc, dbus-run-session
-# Click points assume the 860x680 window at the top left (no window manager).
+# Click points assume (s007: Containers is 2nd in the sidebar) the 860x680 window at the top left (no window manager).
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 B="$(cd "${1:-$here/../build}" && pwd)"
@@ -62,7 +62,7 @@ chk "keyring ready + profile" bash -c "$B/samson-cli keys list | grep -q 'ready 
 
 echo "-- Archive page: Create --"
 app
-click 70 111; shot 01-archive-page
+click 70 149; shot 01-archive-page
 click 800 645 6; shot 02-created
 A=$(ls -d $W/Samson/outbox/yearly-* 2>/dev/null | head -1)
 chk "archive folder made, no .incomplete" bash -c "test -d '$A' && ! ls -d $W/Samson/outbox/*.incomplete 2>/dev/null"
@@ -89,7 +89,7 @@ A=$(ls -d $W/Samson/outbox/yearly-* 2>/dev/null | head -1)
 chk "made again after the cancel" test -d "$A"
 
 echo "-- Check & Restore: Verify, Deep Verify (PIN), Browse, ticked restore --"
-click 70 149; shot 07-restore-page
+click 70 187; shot 07-restore-page
 click 197 645 3; shot 08-verified
 chk "Verify ok" logged "Verify: yearly-.* -- ok"
 click 293 645 2; xdotool type 123456; xdotool key Return; sleep 4; shot 09-deep
@@ -110,7 +110,7 @@ quit
 
 echo "-- Check & Restore: a damaged part is named --"
 printf '\x00' | dd of="$(ls "$A"/*.smsn.001)" bs=1 seek=5000000 conv=notrunc 2>/dev/null
-app; click 70 149; click 197 645 3; shot 14-damaged
+app; click 70 187; click 197 645 3; shot 14-damaged
 chk "damaged part caught" logged "Verify: yearly-.* -- problems"
 quit
 

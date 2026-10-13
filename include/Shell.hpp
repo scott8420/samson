@@ -49,6 +49,7 @@ class ShortcutsDialog;
 class SecretDialog;
 class ArchivePage;
 class RestorePage;
+class ContainersPage;
 
 class Shell : public Gtk::ApplicationWindow {
 public:
@@ -65,6 +66,8 @@ private:
     void build_keys_page();                      // category: zone: the Keys page
     void build_archive_page();                   // category: zone: the Archive page (ArchivePage)
     void build_restore_page();                   // category: zone: Check & Restore (RestorePage)
+    void build_containers_page();                // category: zone: Containers (ContainersPage, M5)
+    void watch_screen_lock();                    // category: bindings: lock containers when the screen locks
     Glib::RefPtr<Gio::Menu> build_menu();        // category: zone: hamburger model
 
     // ── bindings ───────────────────────────────────────────────────────────
@@ -103,6 +106,7 @@ private:
     void update_undo_ui();                       // category: helper: Undo / Redo labels + grey
     bool focus_is_text() const;                  // category: helper
     bool on_archive_page() const;                // category: helper: Undo goes to its journal
+    bool on_containers_page() const;             // category: helper: ... and this one to its own
     bool on_close_request_shell();               // category: handler: X / Quit -- ask if a run is going
     std::vector<std::string> selected_ids() const;   // category: helper
 
@@ -182,6 +186,9 @@ private:
     std::unique_ptr<SecretDialog>    m_secret;
     std::unique_ptr<ArchivePage>     m_archive;
     std::unique_ptr<RestorePage>     m_restore;
+    std::unique_ptr<ContainersPage>  m_containers;
+    unsigned                         m_screen_sub = 0;     // org.gnome.ScreenSaver ActiveChanged
+    bool                             m_leave_open = false; // quit chosen with a container that would not lock
 };
 
 }  // namespace samson

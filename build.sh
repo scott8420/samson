@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Samson build.
-#   Fedora:        sudo dnf install gtkmm4.0-devel spdlog-devel openssl-devel libarchive-devel zstd cmake gcc-c++
+#   Fedora:        sudo dnf install gtkmm4.0-devel spdlog-devel openssl-devel libarchive-devel zstd cmake gcc-c++ cryptsetup-devel
 #   YubiKeys:      sudo dnf install yubikey-manager pcsc-lite yubico-piv-tool python3-cryptography
 #                  sudo systemctl enable --now pcscd.socket
 #   (optional)     sudo dnf install softhsm opensc      -> tests/softhsm_e2e.sh
 #   Ubuntu sandbox: libgtkmm-4.0-dev libspdlog-dev libssl-dev libarchive-dev zstd cmake g++ softhsm2 opensc ykcs11
+#                   libcryptsetup-dev cryptsetup-bin dbus-daemon python3-dbus python3-gi  (containers + fake udisks)
 set -e
 cd "$(dirname "${BASH_SOURCE[0]}")"
 cmake -B build
 cmake --build build -- -j"$(nproc)"
 echo ""
 echo "Built: ./build/samson, ./build/samson-cli, and the selftests"
-echo "Smoke: ./build/samson_selftest && ./build/samson_vault_selftest && ./build/samson_archive_selftest"
+echo "Smoke: ./build/samson_selftest && ./build/samson_vault_selftest && ./build/samson_archive_selftest && ./build/samson_container_selftest"

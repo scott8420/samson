@@ -131,6 +131,76 @@ expect "a damaged part fails verify, naming it" bash -c "
     if '$cli' --keyring '$ring' archive verify '$adir' > '$w/vbad' 2>&1; then exit 1; fi
     grep -q 'smsn.001: SHA-256 does not match' '$w/vbad'"
 
+echo "-- containers (fake udisks: tests/udisks_mock.py) --"
+# The sandbox has no device-mapper: a fake udisks on a private bus checks the
+# D-Bus calls and the key (real cryptsetup --test-passphrase). The mounts are
+# folders. The real thing is Scott's W-steps.
+mockpy=""
+for p in python3 python3.12 python3.11; do
+    command -v $p >/dev/null && $p -c 'import dbus, dbus.mainloop.glib; from gi.repository import GLib' 2>/dev/null && mockpy=$p && break
+done
+if [[ -z $mockpy ]] || ! command -v dbus-daemon >/dev/null || ! command -v cryptsetup >/dev/null; then
+    echo "  SKIP  containers (needs dbus-daemon, cryptsetup, python3-dbus + python3-gi)"
+else
+    cat > "$w/bus.conf" <<BUS
+<busconfig><type>system</type><listen>unix:path=$w/bus.sock</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/><allow user="*"/></policy>
+<auth>EXTERNAL</auth></busconfig>
+BUS
+    dbus-daemon --config-file="$w/bus.conf" --fork --print-pid > "$w/bus.pid"
+    export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$w/bus.sock"
+    mkdir -p "$w/media"
+    $mockpy "$here/udisks_mock.py" "$w/media" "$w/udisks.log" & mockpid=$!
+    for _ in $(seq 50); do grep -q ready "$w/udisks.log" 2>/dev/null && break; sleep 0.1; done
+    box="$w/files/Taxes.samson"
+    expect "container create 64M -> filled, formatted, mounted" bash -c "'$cli' --keyring '$ring' container create '$box' --size 64M > '$w/cc.out' 2>&1 && grep -q 'open at  $w/media/Taxes' '$w/cc.out'"
+    [[ $(stat -c %s "$box" 2>/dev/null) == 67108864 ]] && ok "container file is 64 MiB" || bad "container file is 64 MiB"
+    grep -q 'Format ext4 label=Taxes take-ownership=True' "$w/udisks.log" && ok "formatted ext4, labelled, owned by the user" || bad "formatted ext4"
+    grep -q 'Unlock keyfile_contents=32 bytes passphrase=0 chars' "$w/udisks.log" && ok "unlocked with the 32-byte key as keyfile_contents" || bad "unlock call shape"
+    # Autoclear only AFTER the unlock (before it, the kernel drops an idle loop
+    # at once -- s007, Scott's Fedora): every SetAutoclear follows an Unlock
+    # since the last LoopSetup.
+    awk '/^LoopSetup/ {u=0} /^Unlock/ {u=1} /^SetAutoclear/ {if (!u) bad=1} END {exit bad}' "$w/udisks.log" \
+        && grep -q 'SetAutoclear True' "$w/udisks.log" && ok "autoclear set only after the unlock" || bad "autoclear before the unlock"
+    expect "container list: open" bash -c "'$cli' container list | grep -q 'Taxes.samson.*open at'"
+    expect "container info names the three keys" bash -c "'$cli' --keyring '$ring' container info '$box' | grep -c -E '5C NFC|5Ci|Paper' | grep -q 3"
+    expect_fail "grow refused while open" S container grow "$box" --size 96M
+    touch "$w/media/Taxes/.busy"
+    expect "lock while busy -> plain words" bash -c "! '$cli' container close '$box' 2> '$w/busy.err'; grep -q 'still has files open' '$w/busy.err'"
+    rm "$w/media/Taxes/.busy"
+    expect "container close" S container close "$box"
+    ! grep -q 'Loop.Delete' "$w/udisks.log" && ok "lock needed no Loop.Delete (it asked for a password)" || bad "lock called Loop.Delete"
+    expect "container list: locked" bash -c "'$cli' container list | grep -q 'Taxes.samson.*locked'"
+    expect "open with a token (PIN)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' container open '$box' | grep -q 'open at'"
+    expect "close --all" S container close --all
+    # GNOME automounts a newly unlocked disk before Samson asks: still opens.
+    touch "$w/media/.automount"
+    expect "open when GNOME automounts first" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' container open '$box' | grep -q 'open at'"
+    grep -q '^automount' "$w/udisks.log" && ok "(the desktop mounted it first)" || bad "automount did not happen in the fake"
+    S container close "$box" >/dev/null 2>&1
+    rm -f "$w/media/.automount"
+    # Right after Unlock udisks may refuse a quiet Mount for a moment: Samson
+    # waits and tries again instead of showing a password window.
+    touch "$w/media/.slowauth"
+    expect "open when udisks is slow to count the disk as ours" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' container open '$box' 2>'$w/slow.err' | grep -q 'open at' && grep -q 'the mount needed' '$w/slow.err'"
+    S container close "$box" >/dev/null 2>&1
+    rm -f "$w/media/.slowauth"
+    expect_fail "open with a wrong PIN refused" bash -c "echo 999999 | '$cli' --module '$mod' --keyring '$ring' container open '$box'"
+    expect "open with the paper code" bash -c "echo '$code' | '$cli' --keyring '$ring' container open --recovery '$box' | grep -q 'open at'"
+    S container close "$box" >/dev/null 2>&1
+    expect "grow (locked) to 96M" S container grow "$box" --size 96M
+    [[ $(stat -c %s "$box") == 100663296 ]] && ok "file is 96 MiB" || bad "file is 96 MiB"
+    expect "open after grow -> the filesystem grows" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' container open '$box' | grep -q 'filesystem now fills'"
+    grep -q '^Resize 0' "$w/udisks.log" && ok "Filesystem.Resize(0) called" || bad "Filesystem.Resize"
+    S container close "$box" >/dev/null 2>&1
+    expect_fail "create over an existing container refused" S container create "$box" --size 64M
+    expect "the paper path without Samson (tools/container-recover.sh, test mode)" bash -c "
+        echo '$(mangled "$code")' | SAMSON_RECOVER_TEST=1 '$here/../tools/container-recover.sh' '$box' | grep -q 'key OK'"
+    expect "container remove (file kept)" bash -c "'$cli' container remove '$box' && [[ -f '$box' ]]"
+    kill $mockpid 2>/dev/null; kill "$(cat "$w/bus.pid")" 2>/dev/null
+    unset DBUS_SYSTEM_BUS_ADDRESS
+fi
+
 echo "-- removal --"
 fp=$(grep -B3 '"label": "5Ci"' -A3 "$ring" | sed -n 's/.*"fp": "\([0-9a-f]*\)".*/\1/p')
 expect "remove a YubiKey" S keys remove "$fp"

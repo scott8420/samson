@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "ContainersPage.hpp"
 #include "AboutWindow.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
@@ -151,6 +152,7 @@ void Shell::on_test_keys() {  // handler: seal + open a test message with the un
 void Shell::on_undo() {  // handler
     if (m_runner.running()) return;
     if (on_archive_page()) { m_archive->undo(); return; }
+    if (on_containers_page()) { m_containers->undo(); return; }
     const auto r = m_journal.undo();
     if (!r.done) return;
     m_sel = r.selection;
@@ -161,6 +163,7 @@ void Shell::on_undo() {  // handler
 void Shell::on_redo() {  // handler
     if (m_runner.running()) return;
     if (on_archive_page()) { m_archive->redo(); return; }
+    if (on_containers_page()) { m_containers->redo(); return; }
     const auto r = m_journal.redo();
     if (!r.done) return;
     m_sel = r.selection;
@@ -186,6 +189,30 @@ void Shell::on_dump_registry() { registry::dump(); }  // handler
 // worker has let go of the key.
 bool Shell::on_close_request_shell() {  // handler
     if (!m_runner.running()) {
+        // Open containers lock on the way out (M5). One that will not -- a
+        // file in it still open -- is Scott's call: keep working, or leave it.
+        if (m_containers && !m_leave_open) {
+            const auto stuck = m_containers->lock_all("quit");
+            if (!stuck.empty()) {
+                auto dlg = Gtk::AlertDialog::create("A container could not be locked");
+                std::string d;
+                for (const auto& s : stuck) d += s + "\n";
+                dlg->set_detail(d + "\nClose what is using it and quit again -- or quit and leave it open "
+                                    "(it stays readable until you lock it or log out).");
+                dlg->set_buttons({"Keep Working", "Quit and Leave It Open"});
+                dlg->set_cancel_button(0);
+                dlg->set_default_button(0);
+                dlg->choose(*this, [this, dlg](const Glib::RefPtr<Gio::AsyncResult>& r) {
+                    int pick = 0;
+                    try { pick = dlg->choose_finish(r); } catch (const Glib::Error&) { pick = 0; }
+                    if (pick != 1) return;
+                    m_leave_open = true;
+                    if (auto lg = log::get(log::Area::App)) lg->info("quit with a container left open");
+                    close();
+                });
+                return true;
+            }
+        }
         if (auto lg = log::get(log::Area::App)) lg->info("closing{}", m_identity ? ": key forgotten" : "");
         return false;   // close: App deletes the window, the process ends
     }
@@ -193,6 +220,7 @@ bool Shell::on_close_request_shell() {  // handler
     std::string what = "A seal or open is running. Stopping lets the current file finish; the rest are not started.";
     if (m_archive && m_archive->busy()) what = "An archive is being made. Stopping deletes the half-made folder.";
     if (m_restore && m_restore->busy()) what = "A check or restore is running. A restore stopped now keeps what it had as .INCOMPLETE.";
+    if (m_containers && m_containers->busy()) what = "A container is being made, opened, locked or grown. Stopping removes a half-made one; the others finish their step first.";
     auto dlg = Gtk::AlertDialog::create("Something is still running");
     dlg->set_detail(what);
     dlg->set_buttons({"Keep Working", "Stop and Quit"});
@@ -205,6 +233,7 @@ bool Shell::on_close_request_shell() {  // handler
         m_quitting = true;
         if (m_archive) m_archive->stop_run();
         if (m_restore) m_restore->stop_run();
+        if (m_containers) m_containers->stop_run();
         m_runner.cancel();
         banner("Stopping… Samson closes when the current step ends.", "warning");
         if (auto lg = log::get(log::Area::App)) lg->info("stop and quit");

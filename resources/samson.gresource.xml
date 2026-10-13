@@ -13,5 +13,7 @@
 <gresources>
   <gresource prefix="/io/github/example/Samson/icons/scalable/apps">
     <file preprocess="xml-stripblanks" alias="samson-logo-symbolic.svg">icons/scalable/apps/samson-logo-symbolic.svg</file>
+    <!-- s007: Scott's logo in full (the About window, the window icon). -->
+    <file preprocess="xml-stripblanks" alias="samson-logo.svg">icons/scalable/apps/samson-logo.svg</file>
   </gresource>
 </gresources>

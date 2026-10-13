@@ -1,9 +1,11 @@
 #include "Shell.hpp"
+#include "ContainersPage.hpp"
 #include "Log.hpp"
 
 #include <gtkmm/droptarget.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gdk/gdk.h>
+#include <gio/gio.h>
 
 // Shell_bindings.cpp -- BINDINGS. Actions, the window's keys, the drop target.
 
@@ -47,11 +49,14 @@ void Shell::bind_actions() {  // bindings
         // The Keys page says what is true NOW (a key set up in a terminal, a
         // YubiKey plugged in), not what was true when the window opened.
         if (m_stack.get_visible_child() == &m_keys_page && !m_runner.running()) on_refresh_keys();
+        // Containers too: one locked or opened from a terminal shows as it is.
+        if (on_containers_page() && !m_runner.running()) m_containers->reload();
     });
     // Back to the window from elsewhere (a terminal, GNOME bringing the
     // running copy forward): the same.
     property_is_active().signal_changed().connect([this] {
         if (is_active() && m_stack.get_visible_child() == &m_keys_page && !m_runner.running()) on_refresh_keys();
+        if (is_active() && on_containers_page() && !m_runner.running()) m_containers->reload();
     });
 
     // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y from anywhere but a text box, and
@@ -94,6 +99,35 @@ void Shell::bind_actions() {  // bindings
     m_files_page.add_controller(drop);
 
     update_undo_ui();
+}
+
+
+// Lock the containers when the screen locks (M5). GNOME Shell says so on the
+// session bus: org.gnome.ScreenSaver ActiveChanged(true). Watched with the C
+// API -- a plain callback, no slot-signature drift between giomm versions.
+// No GNOME (no such sender) simply means no signal; quitting still locks.
+void Shell::watch_screen_lock() {  // bindings
+    GError* e = nullptr;
+    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &e);
+    if (!bus) {
+        if (auto lg = log::get(log::Area::App)) lg->warn("screen-lock watch: no session bus ({})", e ? e->message : "?");
+        if (e) g_error_free(e);
+        return;
+    }
+    m_screen_sub = g_dbus_connection_signal_subscribe(
+        bus, nullptr, "org.gnome.ScreenSaver", "ActiveChanged", "/org/gnome/ScreenSaver", nullptr,
+        G_DBUS_SIGNAL_FLAGS_NONE,
+        [](GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*, GVariant* params, gpointer self) {
+            gboolean active = FALSE;
+            if (g_variant_is_of_type(params, G_VARIANT_TYPE("(b)"))) g_variant_get(params, "(b)", &active);
+            auto* shell = static_cast<Shell*>(self);
+            if (active && shell->m_containers) {
+                if (auto lg = log::get(log::Area::App)) lg->info("screen locked");
+                shell->m_containers->lock_all("screen locked");
+            }
+        },
+        this, nullptr);
+    g_object_unref(bus);   // the subscription keeps the shared connection alive
 }
 
 }  // namespace samson

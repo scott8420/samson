@@ -16,6 +16,7 @@
 #include "core/Stones.hpp"
 #include "core/Files.hpp"
 #include "core/Profiles.hpp"
+#include "core/Boxes.hpp"
 #include "core/Runner.hpp"
 #include "vault/Seal.hpp"
 #include "core/Undo.hpp"
@@ -645,6 +646,68 @@ int main() {
             check("write failure: step kept, error said, journal not stuck",
                   kept && !x.p.last_error().empty() && !x.j.open(), x.p.last_error());
             fs::remove(dir);
+        }
+        fs::remove_all(dir);
+    }
+
+    // ── s007: the containers list (journaled, written through to disk) ──────
+    std::cout << "\n-- containers list --\n";
+    {
+        namespace fs = std::filesystem;
+        using core::Boxes;
+        using core::BoxesJournal;
+        namespace bx = core::boxes;
+        const fs::path dir = fs::temp_directory_path() / "samson_boxes_selftest";
+        const fs::path file = dir / "containers.json";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        struct Fix {
+            Boxes b; BoxesJournal j{b};
+            explicit Fix(const fs::path& f) : b(f) {
+                b.load();
+                b.set_door([this] { return j.open(); });
+            }
+        };
+        const std::string A = (dir / "Taxes.samson").string(), B = (dir / "Photos.samson").string();
+        auto disk = [&] { return Boxes(file); };
+        {
+            Fix x(file);
+            check("boxes: empty to start", x.b.ids().empty());
+            check("boxes: add is a step", bx::add(x.j, x.b, A) && bx::add(x.j, x.b, B) && x.j.size() == 2);
+            check("boxes: add twice is no step", !bx::add(x.j, x.b, A) && x.j.size() == 2);
+            check("boxes: label names the file", x.j.undo_label() == "Add “Photos.samson”", x.j.undo_label());
+            Boxes d = disk(); d.load();
+            check("boxes: disk says the same", d.ids() == x.b.ids());
+            check("boxes: remove first", bx::remove(x.j, x.b, A) && x.b.ids() == std::vector<std::string>{B});
+            x.j.undo();
+            check("boxes: undo remove puts it back IN PLACE", x.b.ids() == (std::vector<std::string>{A, B}));
+            Boxes d2 = disk(); d2.load();
+            check("boxes: ...on disk too", d2.ids() == x.b.ids());
+            x.j.redo();
+            check("boxes: redo removes again", x.b.ids() == std::vector<std::string>{B});
+            check("boxes: remove of an unlisted one is no step", !bx::remove(x.j, x.b, "/nope.samson"));
+            check("boxes: nothing went around the door", x.b.strays() == 0);
+        }
+        for (const auto& v : bx::verbs()) {
+            fs::remove(file);
+            Fix x(file);
+            bx::add(x.j, x.b, A);
+            x.j.clear();
+            const auto before = x.b.ids();
+            v.run(x.j, x.b, A);
+            const auto after = x.b.ids();
+            check("boxes gate/" + v.name + ": through the one door", x.b.strays() == 0);
+            check("boxes gate/" + v.name + ": is a step", x.j.size() == 1 && after != before);
+            x.j.undo();
+            Boxes d = disk(); d.load();
+            check("boxes gate/" + v.name + ": undo puts it back, on disk too", x.b.ids() == before && d.ids() == before);
+            x.j.redo();
+            check("boxes gate/" + v.name + ": redo reproduces it", x.b.ids() == after);
+        }
+        {
+            Fix x(file);
+            x.b.put("/stray.samson", Boxes::Value{0});
+            check("boxes gate: a write around the door is a stray", x.b.strays() == 1);
         }
         fs::remove_all(dir);
     }

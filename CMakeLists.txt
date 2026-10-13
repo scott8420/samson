@@ -35,11 +35,13 @@ add_library(samson_core STATIC
     src/core/Runner.cpp
     # s006: the archive profiles, journaled; put() writes through to disk.
     src/core/Profiles.cpp
+    # s007: the containers list, journaled; put() writes through to disk.
+    src/core/Boxes.cpp
 )
 target_include_directories(samson_core PUBLIC include)
 # s005: the Runner seals / opens, so the core sits on the vault (still GTK-free;
 # CMake resolves samson_archive though it is defined further down).
-target_link_libraries(samson_core PUBLIC samson_archive Threads::Threads)
+target_link_libraries(samson_core PUBLIC samson_archive samson_container Threads::Threads)
 # Vendored nlohmann/json (header-only, MIT), PRIVATE -- an implementation detail
 # of the pump, no consumer inherits the include (CANON: surprise-free build).
 target_include_directories(samson_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
@@ -91,9 +93,31 @@ add_executable(samson_archive_selftest tests/archive_selftest.cpp)
 target_link_libraries(samson_archive_selftest PRIVATE samson_archive)
 target_include_directories(samson_archive_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
+# ── samson_container -- LUKS2 containers (M5, s007) ───────────────────────────
+# GTK-free. libcryptsetup on the file (create / token / grow -- no root), and
+# udisks over the system bus through gio (GDBus; glib, not GTK) to attach,
+# unlock, format and mount. The container key is sealed by samson_vault into
+# the LUKS2 header. Fedora: cryptsetup-devel. docs/FORMAT.md "Containers".
+pkg_check_modules(CRYPTSETUP REQUIRED libcryptsetup>=2.4)
+pkg_check_modules(GIO REQUIRED gio-2.0 gio-unix-2.0)
+add_library(samson_container STATIC
+    src/container/Luks.cpp
+    src/container/Udisks.cpp
+    src/container/List.cpp
+)
+target_include_directories(samson_container PUBLIC include)
+target_include_directories(samson_container PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+    ${CRYPTSETUP_INCLUDE_DIRS} ${GIO_INCLUDE_DIRS})
+target_link_libraries(samson_container PUBLIC samson_vault ${CRYPTSETUP_LINK_LIBRARIES} ${GIO_LINK_LIBRARIES})
+target_compile_options(samson_container PRIVATE -Wall -Wextra)
+
+add_executable(samson_container_selftest tests/container_selftest.cpp)
+target_link_libraries(samson_container_selftest PRIVATE samson_container)
+target_include_directories(samson_container_selftest PRIVATE ${CRYPTSETUP_INCLUDE_DIRS})
+
 # samson-cli -- every feature without the GUI; the recovery path of last resort.
 add_executable(samson-cli cli/main.cpp)
-target_link_libraries(samson-cli PRIVATE samson_archive)
+target_link_libraries(samson-cli PRIVATE samson_archive samson_container)
 target_compile_options(samson-cli PRIVATE -Wall -Wextra)
 
 # One-shot vector writer (refuses if vectors exist). Not part of the app.
@@ -142,6 +166,8 @@ add_executable(samson
     src/widgets_status.cpp
     # s006: Check & Restore -- the finished archives, and the listing window.
     src/RestorePage.cpp
+    # s007: Containers (M5) -- LUKS2 disks in a file, opened with the YubiKey.
+    src/ContainersPage.cpp
     src/BrowseWindow.cpp
     # Follows the desktop's light/dark preference (GTK4 will not do it for us
     # and we do not link libadwaita). Needs no new dependency: the D-Bus and

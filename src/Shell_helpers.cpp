@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "ContainersPage.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "Log.hpp"
@@ -373,10 +374,11 @@ void Shell::update_actions() {  // helper: what can be pressed now
     if (m_act_cancel) m_act_cancel->set_enabled(running && !m_task_is_test);
     if (m_act_show)   m_act_show->set_enabled(m_opened_any && !m_open_dir.empty());
     if (m_act_lock)   m_act_lock->set_enabled(m_identity && !running);
-    const bool arch = on_archive_page();
-    if (m_act_undo)   m_act_undo->set_enabled(!running && (arch ? m_archive->journal().can_undo() : m_journal.can_undo()));
-    if (m_act_redo)   m_act_redo->set_enabled(!running && (arch ? m_archive->journal().can_redo() : m_journal.can_redo()));
+    const bool arch = on_archive_page(), boxes = on_containers_page();
+    if (m_act_undo)   m_act_undo->set_enabled(!running && (arch ? m_archive->journal().can_undo() : boxes ? m_containers->journal().can_undo() : m_journal.can_undo()));
+    if (m_act_redo)   m_act_redo->set_enabled(!running && (arch ? m_archive->journal().can_redo() : boxes ? m_containers->journal().can_redo() : m_journal.can_redo()));
     if (m_archive) m_archive->refresh();
+    if (m_containers) m_containers->refresh();
     if (m_restore) m_restore->refresh();
     m_cancel_button.set_visible(running && !m_task_is_test);
     m_show_button.set_visible(m_opened_any);
@@ -389,10 +391,14 @@ bool Shell::on_archive_page() const {  // helper
     return m_archive && const_cast<widgets::Stack&>(m_stack).get_visible_child() == m_archive.get();
 }
 
+bool Shell::on_containers_page() const {  // helper
+    return m_containers && const_cast<widgets::Stack&>(m_stack).get_visible_child() == m_containers.get();
+}
+
 void Shell::update_undo_ui() {  // helper
-    const bool arch = on_archive_page();
-    const std::string u = arch ? m_archive->journal().undo_label() : m_journal.undo_label();
-    const std::string r = arch ? m_archive->journal().redo_label() : m_journal.redo_label();
+    const bool arch = on_archive_page(), boxes = on_containers_page();
+    const std::string u = arch ? m_archive->journal().undo_label() : boxes ? m_containers->journal().undo_label() : m_journal.undo_label();
+    const std::string r = arch ? m_archive->journal().redo_label() : boxes ? m_containers->journal().redo_label() : m_journal.redo_label();
     if (m_edit_menu) {
         m_edit_menu->remove_all();
         m_edit_menu->append(u.empty() ? "Undo" : "Undo " + u, "win.undo");

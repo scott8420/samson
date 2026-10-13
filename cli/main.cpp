@@ -16,10 +16,16 @@
 //   samson-cli archive verify DIR [--deep] [--recovery]
 //   samson-cli archive list DIR [GLOB...] [--recovery]
 //   samson-cli archive restore DIR -o OUT [GLOB...] [--recovery]
+//   samson-cli container create FILE --size 10G [--keep]   (M5: a LUKS2 container; --keep: leave a failed one)
+//   samson-cli container open FILE [--recovery]     (mounts at /run/media/USER/NAME)
+//   samson-cli container close FILE | --all
+//   samson-cli container list | info FILE | add FILE | remove FILE
+//   samson-cli container grow FILE --size 20G       (locked; the filesystem grows at the next open)
 //
 // Global: --keyring PATH, --module PATH (PKCS#11 module, default libykcs11).
 
 #include "archive/Archive.hpp"
+#include "container/Container.hpp"
 #include "vault/Crypto.hpp"
 #include "vault/Error.hpp"
 #include "vault/Keyring.hpp"
@@ -59,7 +65,7 @@ struct Args {
 
 Args parse(int argc, char** argv) {
     static const std::set<std::string> with_value = {"--keyring", "--module", "--serial", "--label", "-o",
-                                                     "--outbox", "--part-size"};
+                                                     "--outbox", "--part-size", "--size"};
     Args a;
     for (int i = 1; i < argc; ++i) {
         std::string s = argv[i];
@@ -480,6 +486,170 @@ int archive_restore(Ctx& c, const Args& a) {
     return 1;
 }
 
+
+// ── container (M5) ──────────────────────────────────────────────────────────
+namespace box = samson::container;
+
+// A one-line bar on the terminal: "  filling  37%  3.7 GB of 10 GB".
+box::Progress percent_line(const std::string& what) {
+    auto last = std::make_shared<int>(-1);
+    return [what, last](std::uint64_t done, std::uint64_t total) {
+        const int pct = total ? static_cast<int>(done * 100 / total) : 100;
+        if (pct == *last) return;
+        *last = pct;
+        std::cerr << "\r  " << what << "  " << pct << "%  " << box::human_size(done) << " of "
+                  << box::human_size(total) << "   " << std::flush;
+        if (pct == 100) std::cerr << "\n";
+    };
+}
+
+void remember(const fs::path& f) {
+    try {
+        auto l = box::List::load(box::List::default_path());
+        if (l.add(f)) l.save(box::List::default_path());
+    } catch (const std::exception& e) { std::cerr << "(not added to the list: " << e.what() << ")\n"; }
+}
+
+int container_create(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3 || !a.flag("--size")) throw std::runtime_error("container create FILE --size 10G");
+    const fs::path f = fs::absolute(a.pos[2]);
+    const std::uint64_t size = box::parse_size(a.get("--size"));
+    if (!size) throw std::runtime_error("--size: say it like 10G or 512M");
+    box::Udisks u;                                       // fail before 10 GB of writing if there is no udisks
+    v::Secret key = box::create(f, size, c.ring.recipients(), today(), percent_line("filling"), nullptr);
+    std::cout << "created  " << f.string() << "  (" << box::human_size(size) << ", sealed to every key in the keyring)\n";
+    try {
+        box::State st = u.open(f, key, false);
+        std::cerr << "  making the filesystem (ext4)...\n";
+        u.format(st, box::label_for(f));
+        st = u.open(f, key, true);
+        std::cout << "open at  " << st.mount << "\n";
+    } catch (...) {
+        // Fail closed: a container with no filesystem is no use -- take it away.
+        // --keep (diagnosis, s007): leave the file to look at with udisksctl.
+        try { u.lock(f, true); } catch (...) {}
+        if (a.flag("--keep")) {
+            std::cerr << "kept " << f.string() << " (--keep: not finished -- for diagnosis only)\n";
+            throw;
+        }
+        std::error_code ec;
+        fs::remove(f, ec);
+        std::cerr << "removed " << f.filename().string() << " (it was not finished)\n";
+        throw;
+    }
+    remember(f);
+    return 0;
+}
+
+int container_open(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("container open FILE [--recovery]");
+    const fs::path f = fs::absolute(a.pos[2]);
+    const box::Info info = box::inspect(f);
+    box::Udisks u;
+    box::State st = u.state(f);
+    if (!st.unlocked) {
+        v::Secret key = box::unseal(info, opening_identities(c, a.flag("--recovery")));
+        st = u.open(f, key, true);
+        if (st.mount_tries > 1) std::cerr << "  (the mount needed " << st.mount_tries << " tries)\n";
+    } else if (st.mount.empty()) {
+        throw std::runtime_error(f.filename().string() + " is unlocked but not mounted -- close it and open again");
+    }
+    try { if (u.grow_filesystem(st)) std::cout << "grown    the filesystem now fills the container\n"; }
+    catch (const box::Error& e) { std::cerr << "(the filesystem was not grown: " << e.what() << ")\n"; }
+    std::cout << "open at  " << st.mount << "\n";
+    remember(f);
+    return 0;
+}
+
+int container_close(const Args& a) {
+    box::Udisks u;
+    std::vector<fs::path> which;
+    if (a.flag("--all")) which = box::List::load(box::List::default_path()).files();
+    else if (a.pos.size() >= 3) which.push_back(fs::absolute(a.pos[2]));
+    else throw std::runtime_error("container close FILE | --all");
+    int bad = 0;
+    for (const auto& f : which) {
+        try {
+            const bool was = u.state(f).attached;
+            u.lock(f);
+            if (was || !a.flag("--all")) std::cout << "locked   " << f.string() << "\n";
+        } catch (const std::exception& e) { ++bad; std::cerr << "FAILED   " << f.string() << ": " << e.what() << "\n"; }
+    }
+    return bad ? 1 : 0;
+}
+
+int container_list() {
+    const auto l = box::List::load(box::List::default_path());
+    if (l.files().empty()) { std::cout << "no containers yet (container create FILE --size 10G)\n"; return 0; }
+    std::unique_ptr<box::Udisks> u;
+    try { u = std::make_unique<box::Udisks>(); } catch (const std::exception& e) { std::cerr << "(" << e.what() << ")\n"; }
+    for (const auto& f : l.files()) {
+        std::error_code ec;
+        std::string state = "locked";
+        if (!fs::exists(f, ec)) state = "MISSING";
+        else if (u) {
+            try {
+                const auto st = u->state(f);
+                if (!st.mount.empty()) state = "open at " + st.mount;
+                else if (st.unlocked) state = "unlocked, not mounted";
+                else if (st.attached) state = "attached, locked";
+            } catch (const std::exception& e) { state = std::string("? ") + e.what(); }
+        }
+        const std::string size = fs::exists(f, ec) ? box::human_size(fs::file_size(f, ec)) : "";
+        std::cout << f.string() << "  " << size << "  " << state << "\n";
+    }
+    return 0;
+}
+
+int container_info(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("container info FILE");
+    const box::Info info = box::inspect(a.pos[2]);
+    std::cout << info.file.string() << "\n"
+              << "  size     " << box::human_size(info.file_size) << "\n"
+              << "  created  " << info.created << "\n"
+              << "  uuid     " << info.uuid << "\n"
+              << "  opens with:\n";
+    std::istringstream in(std::string(info.seal.begin(), info.seal.end()));
+    for (const auto& s : v::inspect(in)) {
+        std::string who = "(not in keyring)";
+        for (const auto& e : c.ring.entries())
+            if (e.key.fingerprint_hex() == s.fp_hex) who = e.label;
+        std::cout << "    " << s.type << "  " << s.fp_hex << "  " << who << "\n";
+    }
+    return 0;
+}
+
+int container_grow(const Args& a) {
+    if (a.pos.size() < 3 || !a.flag("--size")) throw std::runtime_error("container grow FILE --size 20G");
+    const fs::path f = fs::absolute(a.pos[2]);
+    const std::uint64_t size = box::parse_size(a.get("--size"));
+    if (!size) throw std::runtime_error("--size: say it like 20G");
+    try {
+        box::Udisks u;
+        if (u.state(f).attached) throw std::runtime_error(f.filename().string() + " is open -- lock it first");
+    } catch (const box::Error& e) {
+        if (e.kind() != box::Error::Kind::NoBus) throw;
+    }
+    box::grow(f, size, percent_line("growing"), nullptr);
+    std::cout << "grown    " << f.string() << " is " << box::human_size(fs::file_size(f))
+              << " -- the filesystem fills it the next time it opens\n";
+    return 0;
+}
+
+int container_add(const Args& a, bool add) {
+    if (a.pos.size() < 3) throw std::runtime_error(std::string("container ") + (add ? "add" : "remove") + " FILE");
+    const fs::path f = fs::absolute(a.pos[2]);
+    auto l = box::List::load(box::List::default_path());
+    if (add) {
+        (void)box::inspect(f);
+        std::cout << (l.add(f) ? "added    " : "listed   ") << f.string() << "\n";
+    } else {
+        std::cout << (l.remove(f) ? "removed  " : "not listed ") << f.string() << "  (the file is untouched)\n";
+    }
+    l.save(box::List::default_path());
+    return 0;
+}
+
 int usage() {
     std::cerr <<
         "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery]\n"
@@ -488,6 +658,8 @@ int usage() {
         "samson-cli inspect FILE.smsn...\n"
         "samson-cli archive init NAME --outbox DIR [--part-size 2G] SOURCE... | show NAME | create NAME\n"
         "samson-cli archive verify DIR [--deep] | list DIR [GLOB...] | restore DIR -o OUT [GLOB...]\n"
+        "samson-cli container create FILE --size 10G | open FILE [--recovery] | close FILE|--all\n"
+        "samson-cli container list | info FILE | add FILE | remove FILE | grow FILE --size 20G\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -524,6 +696,18 @@ int main(int argc, char** argv) {
             if (sub == "verify") return archive_verify(c, a);
             if (sub == "list") return archive_list(c, a);
             if (sub == "restore") return archive_restore(c, a);
+            return usage();
+        }
+        if (cmd == "container") {
+            const std::string sub = a.pos.size() > 1 ? a.pos[1] : "list";
+            if (sub == "create") return container_create(c, a);
+            if (sub == "open") return container_open(c, a);
+            if (sub == "close") return container_close(a);
+            if (sub == "list") return container_list();
+            if (sub == "info") return container_info(c, a);
+            if (sub == "grow") return container_grow(a);
+            if (sub == "add") return container_add(a, true);
+            if (sub == "remove") return container_add(a, false);
             return usage();
         }
         return usage();

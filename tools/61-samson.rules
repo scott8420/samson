@@ -1,0 +1,7 @@
+# Samson containers: GNOME must not automount them -- Samson mounts them
+# itself. GNOME's automount raced Samson's unlock and asked for a password
+# ("Authentication is required to mount /dev/mapper/samson", s007).
+# udisks names an unlocked container /dev/mapper/<LUKS label>, and Samson
+# labels every container "samson-<uuid8>" (older test ones: "samson").
+# Install once: tools/install-udev-rule.sh
+SUBSYSTEM=="block", ENV{DM_NAME}=="samson*", ENV{UDISKS_AUTO}="0"

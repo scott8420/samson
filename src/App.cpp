@@ -7,6 +7,7 @@
 #include "Log.hpp"
 
 #include <gtkmm/icontheme.h>
+#include <gtkmm/window.h>
 #include <gtkmm/cssprovider.h>
 #include <gtkmm/stylecontext.h>
 #include <gdkmm/display.h>
@@ -56,6 +57,9 @@ Shell* App::ensure_shell() {
         auto icons = Gtk::IconTheme::get_for_display(display);
         icons->add_resource_path("/io/github/example/Samson/icons");
     }
+    // The window icon where the desktop uses one (X11; GNOME on Wayland takes
+    // the dock icon from an installed .desktop file -- that comes with M6).
+    Gtk::Window::set_default_icon_name("samson-logo");
 
     // Colour with meaning (s005): plain GTK4 (no libadwaita) styles none of
     // these. GNOME palette values that read on light and dark alike.
