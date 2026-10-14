@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Right-click -> Scripts -> Seal with Samson   (M6, s009)
+# Installed by tools/install-desktop.sh, which fills in @BIN@.
+# Works like the hot folder (Scott, s009): each chosen file or folder is
+# sealed into ~/Samson/sealed (a folder becomes ONE FOLDER.tar.zst.smsn),
+# checked, and only then is the original moved to ~/Samson/seal-done.
+# A taken name gets " (2)" -- nothing is overwritten. A notification says
+# where everything went.
+cli="@BIN@/samson-cli"
+root="${SAMSON_HOT_DIR:-$HOME/Samson}"
+
+note() {   # summary, body   (the last number is how long it shows, in ms)
+    if [[ -n ${SAMSON_NOTIFY_LOG:-} ]]; then echo "$1 | $2" >> "$SAMSON_NOTIFY_LOG"; return; fi
+    # s010: GNOME's app route first (the generic Notify is accepted and not
+    # shown when GNOME cannot tie the sender to an app); freedesktop if absent.
+    local t b
+    t=$(printf '%s' "$1" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/'/\\\\'/g")
+    b=$(printf '%s' "$2" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/'/\\\\'/g" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g')
+    gdbus call --session --dest org.gtk.Notifications \
+        --object-path /org/gtk/Notifications \
+        --method org.gtk.Notifications.AddNotification \
+        io.github.example.Samson "samson-$$-$RANDOM" \
+        "{'title': <'$t'>, 'body': <'$b'>}" >/dev/null 2>&1 && return
+    gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        Samson 0 io.github.example.Samson "$1" "$2" '[]' \
+        '{"desktop-entry": <"io.github.example.Samson">}' 8000 >/dev/null 2>&1 || true
+}
+
+sel=()
+if [[ -n ${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-} ]]; then
+    while IFS= read -r p; do [[ -n $p ]] && sel+=("$p"); done <<< "$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"
+else
+    sel=("$@")
+fi
+if [[ ${#sel[@]} -eq 0 ]]; then note "Nothing to seal" "Pick files or folders."; exit 0; fi
+
+out=$("$cli" hot seal "${sel[@]}" 2>&1)
+good=$(grep -c '^sealed ' <<< "$out")
+badn=$(grep -c '^FAILED ' <<< "$out")
+names=$(grep '^sealed ' <<< "$out" | sed -e 's/^sealed  //' -e 's/  (checked)$//' -e 's|.*/||' | head -n 5)
+if [[ $badn -eq 0 && $good -gt 0 ]]; then
+    note "Sealed $good item$([[ $good -eq 1 ]] || echo s)" "In Samson/sealed:
+$names
+Originals moved to Samson/seal-done."
+elif [[ $good -eq 0 && $badn -eq 0 ]]; then
+    note "Could not seal" "$(tail -n 3 <<< "$out")"
+else
+    note "Sealed $good, $badn not sealed" "$(grep '^FAILED ' <<< "$out" | head -n 3 | sed -e 's/^FAILED  //' -e 's|^.*/\([^/:]*\):|\1:|')"
+fi

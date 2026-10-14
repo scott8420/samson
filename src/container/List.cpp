@@ -32,6 +32,7 @@ List List::load(const fs::path& p) {
         throw Error(Error::Kind::Io, p.string() + " is damaged");
     for (const auto& e : j["containers"])
         if (e.is_object() && e.contains("path") && e["path"].is_string()) l.add(e["path"].get<std::string>());
+    if (j.contains("default") && j["default"].is_string()) l.set_default(j["default"].get<std::string>());
     return l;
 }
 
@@ -39,6 +40,7 @@ void List::save(const fs::path& p) const {
     ordered_json j;
     j["containers"] = ordered_json::array();
     for (const auto& f : m_files) j["containers"].push_back({{"path", f.string()}});
+    if (!m_default.empty()) j["default"] = m_default.string();
     fs::create_directories(p.parent_path());
     fs::path tmp = p;
     tmp += ".tmp";
@@ -74,8 +76,21 @@ bool List::add(const fs::path& f) {
 bool List::remove(const fs::path& f) {
     const std::size_t i = index_of(f);
     if (i == static_cast<std::size_t>(-1)) return false;
+    if (is_default(m_files[i])) m_default.clear();
     m_files.erase(m_files.begin() + static_cast<std::ptrdiff_t>(i));
     return true;
+}
+
+bool List::is_default(const fs::path& f) const {
+    if (m_default.empty()) return false;
+    const std::size_t i = index_of(f);
+    return i != static_cast<std::size_t>(-1) && m_files[i] == m_default;
+}
+
+void List::set_default(const fs::path& f) {
+    if (f.empty()) { m_default.clear(); return; }
+    const std::size_t i = index_of(f);
+    if (i != static_cast<std::size_t>(-1)) m_default = m_files[i];
 }
 
 void List::insert(std::size_t at, const fs::path& f) {

@@ -146,8 +146,15 @@ public:
     bool remove(const std::filesystem::path& f);
     void insert(std::size_t at, const std::filesystem::path& f);   // undo of remove
     std::size_t index_of(const std::filesystem::path& f) const;      // npos if absent
+    // The default container (s011, Scott: "be able to set the container") --
+    // the one the GNOME tile's switch opens. Empty = none. Removing it from
+    // the list clears it; it is only ever one of the listed files.
+    const std::filesystem::path& default_file() const { return m_default; }
+    bool is_default(const std::filesystem::path& f) const;
+    void set_default(const std::filesystem::path& f);                // empty clears; unlisted: ignored
 private:
     std::vector<std::filesystem::path> m_files;
+    std::filesystem::path m_default;
 };
 
 }  // namespace samson::container

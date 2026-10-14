@@ -80,6 +80,18 @@ RestoreResult restore_paths(const std::filesystem::path& dir, const std::vector<
                             const std::filesystem::path& out, const std::vector<std::string>& paths,
                             const Progress& progress = {});
 
+// s009 (Scott: "bind the files of a folder first"): one folder -> ONE sealed
+// tar.zst file (no parts, no index, no manifest) -- for the hot folder and
+// right-click Seal. Written via <out>.part, fsync'd, renamed; then PROVEN:
+// reopened with the file key kept from the seal, every tar entry walked and
+// every file compared byte for byte with the folder on disk, the counts
+// equal. Fail closed: an unreadable file, a file that changes, or any
+// difference -> nothing is left at `out` and vault::Error is thrown.
+// Entries are named "<folder name>/...", so it unpacks as the folder.
+struct BundleResult { std::uint64_t files = 0, dirs = 0, links = 0, bytes = 0; };
+BundleResult seal_folder(const std::filesystem::path& dir, const std::filesystem::path& out,
+                         const std::vector<vault::Recipient>& rs);
+
 // The finished archives in an outbox (folders holding <name>.manifest.json;
 // ".incomplete" folders are never listed), newest name first. Read from the
 // clear manifests -- no key needed.

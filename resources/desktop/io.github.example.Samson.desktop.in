@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Samson
+Comment=Seal and open files with your YubiKeys
+Exec=@BIN@/samson %F
+Icon=io.github.example.Samson
+Terminal=false
+Categories=Utility;Security;
+MimeType=application/x-samson-sealed;
+StartupNotify=true
+DBusActivatable=false
+X-GNOME-UsesNotifications=true

@@ -124,9 +124,23 @@ add_executable(samson_container_selftest tests/container_selftest.cpp)
 target_link_libraries(samson_container_selftest PRIVATE samson_container)
 target_include_directories(samson_container_selftest PRIVATE ${CRYPTSETUP_INCLUDE_DIRS})
 
+# ── samson_hot + samsond (M6, s009) -- the hot folder ──────────────────────────
+# GTK-free: seal + prove into ~/Samson/sealed, original to seal-done. samsond
+# is the systemd --user service; gio only for the desktop notification.
+add_library(samson_hot STATIC src/hot/Hot.cpp)
+target_include_directories(samson_hot PUBLIC include)
+target_link_libraries(samson_hot PUBLIC samson_archive)
+target_compile_options(samson_hot PRIVATE -Wall -Wextra)
+
+# s011 (M7): daemon/Bus.cpp -- the GNOME tile's D-Bus face (status, Lock).
+add_executable(samsond daemon/samsond.cpp daemon/Bus.cpp)
+target_include_directories(samsond PRIVATE ${GIO_INCLUDE_DIRS})
+target_link_libraries(samsond PRIVATE samson_hot samson_container ${GIO_LINK_LIBRARIES})
+target_compile_options(samsond PRIVATE -Wall -Wextra)
+
 # samson-cli -- every feature without the GUI; the recovery path of last resort.
 add_executable(samson-cli cli/main.cpp)
-target_link_libraries(samson-cli PRIVATE samson_archive samson_container)
+target_link_libraries(samson-cli PRIVATE samson_archive samson_container samson_hot)
 target_compile_options(samson-cli PRIVATE -Wall -Wextra)
 
 # One-shot vector writer (refuses if vectors exist). Not part of the app.
@@ -194,10 +208,12 @@ add_executable(samson
     src/PaperKeyDialog.cpp
     src/KeysHelp.cpp
     src/KeyGuide.cpp
+    # s011 (M7): Drop to Seal -- the window the GNOME tile opens.
+    src/DropWindow.cpp
     src/Registry.cpp
     src/Log.cpp
 )
 target_include_directories(samson PRIVATE include ${GTKMM_INCLUDE_DIRS})
-target_link_libraries(samson     PRIVATE ${GTKMM_LIBRARIES} samson_core spdlog::spdlog)
+target_link_libraries(samson     PRIVATE ${GTKMM_LIBRARIES} samson_core samson_hot spdlog::spdlog)
 target_link_directories(samson   PRIVATE ${GTKMM_LIBRARY_DIRS})
 target_compile_options(samson    PRIVATE ${GTKMM_CFLAGS_OTHER})

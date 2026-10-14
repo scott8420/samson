@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Right-click -> Scripts -> Open with Samson   (M6, s009)
+# Installed by tools/install-desktop.sh, which fills in @BIN@.
+# Hands the chosen .smsn files to the Samson window, which asks for the PIN
+# at once and opens them to RAM (/run/user/UID/samson/open) -- never into
+# the hot folder.
+sel=()
+if [[ -n ${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-} ]]; then
+    while IFS= read -r p; do [[ -n $p ]] && sel+=("$p"); done <<< "$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"
+else
+    sel=("$@")
+fi
+files=()
+for p in "${sel[@]}"; do [[ -f $p && $p == *.smsn ]] && files+=("$p"); done
+if [[ ${#files[@]} -eq 0 ]]; then
+    # s010: GNOME's app route first; freedesktop if absent.
+    gdbus call --session --dest org.gtk.Notifications \
+        --object-path /org/gtk/Notifications \
+        --method org.gtk.Notifications.AddNotification \
+        io.github.example.Samson "samson-$$" "{'title': <'Nothing to open'>, 'body': <'Pick .smsn files.'>}" >/dev/null 2>&1 ||
+    gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        Samson 0 io.github.example.Samson "Nothing to open" "Pick .smsn files." '[]' '{"desktop-entry": <"io.github.example.Samson">}' 8000 >/dev/null 2>&1
+    exit 0
+fi
+exec "@BIN@/samson" "${files[@]}"

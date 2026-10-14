@@ -196,15 +196,135 @@ BUS
     expect_fail "create over an existing container refused" S container create "$box" --size 64M
     expect "the paper path without Samson (tools/container-recover.sh, test mode)" bash -c "
         echo '$(mangled "$code")' | SAMSON_RECOVER_TEST=1 '$here/../tools/container-recover.sh' '$box' | grep -q 'key OK'"
+    # s011 (M7): samsond's D-Bus face for the GNOME tile, on a private session bus.
+    if command -v dbus-run-session >/dev/null && command -v gdbus >/dev/null; then
+        build="$build" cli="$cli" mod="$mod" ring="$ring" box="$box" w="$w" \
+            dbus-run-session -- "$here/tile_bus.sh" > "$w/tile.out" 2>&1 || true
+        grep -E '^  (PASS|FAIL)' "$w/tile.out"
+        read -r _ tp tf < <(grep '^TILE ' "$w/tile.out" || echo "TILE 0 1")
+        pass=$((pass+tp)); fail=$((fail+tf))
+    else
+        echo "  SKIP  tile bus (no dbus-run-session / gdbus)"
+    fi
     expect "container remove (file kept)" bash -c "'$cli' container remove '$box' && [[ -f '$box' ]]"
     kill $mockpid 2>/dev/null; kill "$(cat "$w/bus.pid")" 2>/dev/null
     unset DBUS_SYSTEM_BUS_ADDRESS
 fi
 
+echo "-- hot folder (M6: samsond) --"
+export SAMSON_HOT_DIR="$w/Samson"
+export SAMSON_NOTIFY_LOG="$w/notes"
+hd="$SAMSON_HOT_DIR"
+D() { "$build/samsond" --keyring "$ring" "$@"; }
+mkdir -p "$hd/seal/taxes/2025"
+echo "receipt" > "$hd/seal/note.txt"
+head -c 300000 /dev/urandom > "$hd/seal/taxes/2025/w2.pdf"
+echo "top" > "$hd/seal/taxes/readme.txt"
+echo "hidden" > "$hd/seal/.hidden"
+echo "half"   > "$hd/seal/movie.mkv.part"
+mkdir -p "$hd/seal/emptydir"
+cp "$w/files/note.txt.smsn" "$hd/seal/old.smsn"
+mkdir -p "$w/hotout" "$w/orig"; cp -a "$hd/seal/taxes" "$w/orig/"
+expect "samsond --once seals what is waiting" D --once
+[[ -f $hd/sealed/note.txt.smsn ]] && ok "a file -> sealed/note.txt.smsn" || bad "a file -> sealed/note.txt.smsn"
+[[ -f $hd/sealed/taxes.tar.zst.smsn && ! -e $hd/sealed/taxes ]] && ok "a folder -> ONE sealed/taxes.tar.zst.smsn" || bad "a folder -> one taxes.tar.zst.smsn"
+[[ -f $hd/seal-done/note.txt && -f $hd/seal-done/taxes/2025/w2.pdf ]] && ok "originals (file and whole folder) moved to seal-done/" || bad "originals moved to seal-done/"
+[[ ! -e $hd/seal/note.txt && ! -e $hd/seal/taxes ]] && ok "seal/ emptied of what was sealed" || bad "seal/ emptied"
+[[ -f $hd/seal/.hidden && -f $hd/seal/movie.mkv.part && -f $hd/seal/old.smsn && -d $hd/seal/emptydir ]] && ok "hidden, .part, .smsn and an empty folder left alone" || bad "hidden, .part, .smsn, empty folder left alone"
+grep -q "Already sealed" "$w/notes" && ok "told: old.smsn already sealed" || bad "told: old.smsn already sealed"
+grep -q "Sealed 1 folder and 1 file" "$w/notes" && ok "notification: Sealed 1 folder and 1 file" || bad "notification: Sealed 1 folder and 1 file"
+[[ $(stat -c %a "$hd/seal") == 700 && $(stat -c %a "$hd/seal-done") == 700 ]] && ok "seal/ and seal-done/ are 0700" || bad "seal/ and seal-done/ are 0700"
+expect "the paper code opens the folder seal; tar --zstd gives back the same folder" bash -c "
+    echo '$code' | '$cli' --keyring '$ring' open --recovery -o '$w/hotout' '$hd/sealed/taxes.tar.zst.smsn' &&
+    mkdir -p '$w/untar' && tar --zstd -xf '$w/hotout/taxes.tar.zst' -C '$w/untar' && diff -r '$w/orig/taxes' '$w/untar/taxes'"
+echo "second" > "$hd/seal/note.txt"
+mkdir -p "$hd/seal/taxes"; echo again > "$hd/seal/taxes/x.txt"
+expect "same names again" D --once
+[[ -f "$hd/sealed/note (2).txt.smsn" && -f "$hd/seal-done/note (2).txt" ]] && ok "file name taken -> 'note (2).txt', both sides paired" || bad "file name taken -> 'note (2).txt'"
+[[ -f "$hd/sealed/taxes (2).tar.zst.smsn" && -d "$hd/seal-done/taxes (2)" && -f "$hd/seal-done/taxes/2025/w2.pdf" ]] && ok "folder name taken -> 'taxes (2)', nothing overwritten" || bad "folder name taken -> 'taxes (2)'"
+expect_fail "open -o into the hot folder: refused" bash -c "echo '$code' | '$cli' --keyring '$ring' open --recovery -o '$hd/seal/x' '$hd/sealed/note.txt.smsn'"
+expect_fail "open -o into the hot folder via ..: refused" bash -c "echo '$code' | '$cli' --keyring '$ring' open --recovery -o '$hd/sealed/../seal' '$hd/sealed/note.txt.smsn'"
+expect "hot status names the folders" bash -c "'$cli' hot status | grep -q 'waiting *0 items'"
+# The service: a slow writer must be sealed only once it has finished.
+"$build/samsond" --keyring "$ring" --settle 800 </dev/null >/dev/null 2>"$w/samsond.log" & dpid=$!   # the binary itself, so the TERM reaches it
+sleep 0.5
+( for i in 1 2 3 4 5; do head -c 20000 /dev/urandom >> "$hd/seal/slow.bin"; sleep 0.4; done )
+cp "$hd/seal/slow.bin" "$w/slow.orig"
+for _ in $(seq 60); do [[ -f $hd/sealed/slow.bin.smsn ]] && break; sleep 0.25; done
+[[ -f $hd/sealed/slow.bin.smsn ]] && ok "samsond (running) sealed a file dropped while it ran" || bad "samsond (running) sealed a dropped file"
+expect "slow writer: the seal holds all 100000 bytes" bash -c "
+    echo '$code' | '$cli' --keyring '$ring' open --recovery -o '$w/hotout' '$hd/sealed/slow.bin.smsn' && cmp '$w/hotout/slow.bin' '$w/slow.orig'"
+# A folder filled slowly (like a copy): bundled once, whole.
+( mkdir -p "$hd/seal/new folder/deeper"; for i in 1 2 3 4; do echo "f$i" > "$hd/seal/new folder/deeper/d$i.txt"; sleep 0.4; done )
+for _ in $(seq 60); do [[ -f "$hd/sealed/new folder.tar.zst.smsn" ]] && break; sleep 0.25; done
+[[ -f "$hd/sealed/new folder.tar.zst.smsn" && ! -e "$hd/sealed/new folder (2).tar.zst.smsn" ]] && ok "a folder filled slowly: bundled once" || bad "a folder filled slowly: bundled once"
+expect "...with all 4 files in it" bash -c "
+    echo '$code' | '$cli' --keyring '$ring' open --recovery -o '$w/hotout' '$hd/sealed/new folder.tar.zst.smsn' &&
+    [[ \$(tar --zstd -tf '$w/hotout/new folder.tar.zst' | grep -c 'd[0-9].txt') == 4 ]]"
+mkdir -p "$hd/seal/stillempty"; sleep 2
+[[ -d "$hd/seal/stillempty" ]] && ok "an empty folder is left alone (it may be filling)" || bad "an empty folder is left alone"
+kill -TERM $dpid; wait $dpid && ok "samsond stops cleanly on SIGTERM" || bad "samsond stops cleanly on SIGTERM"
+grep -q "slow\|d1.txt\|w2\|note\|taxes" "$w/samsond.log" && bad "journal log holds no file names" || ok "journal log holds no file names"
+py=""; for c in python3 python3.12 python3.11; do command -v $c >/dev/null && $c -c 'from gi.repository import Gio' 2>/dev/null && py=$c && break; done
+if command -v dbus-run-session >/dev/null && [[ -n $py ]]; then
+    mkdir -p "$hd/seal"; echo "for the real bus" > "$hd/seal/bus.txt"
+    expect "samsond's notification goes by GNOME's app route (org.gtk.Notifications, app id)" dbus-run-session -- bash -c "
+        $py '$here/notify_mock.py' '$w/bus.got' & sleep 1
+        env -u SAMSON_NOTIFY_LOG '$build/samsond' --once --keyring '$ring' 2>'$w/bus.log'; kill %1
+        grep -q '^gtk|io.github.example.Samson|samsond-[0-9]*|Sealed 1 file|' '$w/bus.got' && ! grep -q '^fdo|' '$w/bus.got' && grep -q 'notification delivered (GNOME app route)' '$w/bus.log'"
+    mkdir -p "$hd/seal"; echo "for the fallback" > "$hd/seal/bus2.txt"
+    expect "no app route on the bus -> freedesktop Notify with the desktop-entry hint" dbus-run-session -- bash -c "
+        $py '$here/notify_mock.py' '$w/bus2.got' --fdo-only & sleep 1
+        env -u SAMSON_NOTIFY_LOG '$build/samsond' --once --keyring '$ring' 2>'$w/bus2.log'; kill %1
+        grep -q '^fdo|Samson|Sealed 1 file|' '$w/bus2.got' && grep -q 'desktop-entry.*io.github.example.Samson' '$w/bus2.got' && grep -q 'trying freedesktop' '$w/bus2.log' && grep -q 'notification delivered (freedesktop)' '$w/bus2.log'"
+else
+    echo "  SKIP  real-bus notification (no dbus-run-session or python gi)"
+fi
+echo "-- desktop: install + right-click scripts (M6) --"
+export XDG_DATA_HOME="$w/share"
+expect "install-desktop.sh (no systemd here)" env SAMSON_NO_SYSTEMD=1 "$here/../tools/install-desktop.sh"
+sc="$XDG_DATA_HOME/nautilus/scripts"
+[[ -x "$sc/Seal with Samson" && -x "$sc/Open with Samson" ]] && ok "Nautilus scripts installed, executable" || bad "Nautilus scripts installed"
+grep -q "^Exec=$build/samson %F" "$XDG_DATA_HOME/applications/io.github.example.Samson.desktop" && ok ".desktop Exec points at this build" || bad ".desktop Exec"
+grep -q "ExecStart=$build/samsond" "$XDG_CONFIG_HOME/systemd/user/samsond.service" && ok "samsond.service written" || bad "samsond.service written"
+grep -q "^Exec=$build/samson --gapplication-service" "$XDG_DATA_HOME/dbus-1/services/io.github.example.Samson.service" && ok "s011: D-Bus service file (the tile starts Samson)" || bad "D-Bus service file"
+[[ -f "$XDG_DATA_HOME/gnome-shell/extensions/samson@scott8420.github.io/extension.js" && -f "$XDG_DATA_HOME/gnome-shell/extensions/samson@scott8420.github.io/icons/samson-logo-symbolic.svg" ]] && ok "s011: the tile extension + its icon installed" || bad "tile extension installed"
+mkdir -p "$XDG_CONFIG_HOME/samson"; cp "$ring" "$XDG_CONFIG_HOME/samson/keyring.json"
+mkdir -p "$w/rc/folder/sub" "$w/rc2"; echo one > "$w/rc/a.txt"; echo two > "$w/rc/folder/sub/b.txt"; cp "$w/files/note.txt.smsn" "$w/rc/c.smsn"; echo other > "$w/rc2/a.txt"
+echo "in hot" > "$hd/seal/inhot.txt"
+: > "$w/notes"
+expect "Seal with Samson: a file, a folder, a .smsn, a hot-folder file (one refused -> exit 0 still)" env NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$w/rc/a.txt
+$w/rc/folder
+$w/rc/c.smsn
+$hd/seal/inhot.txt
+" "$sc/Seal with Samson"
+[[ -f $hd/sealed/a.txt.smsn && -f $hd/sealed/folder.tar.zst.smsn ]] && ok "right-click: the seals land in sealed/ (folder as one tar)" || bad "right-click: seals in sealed/"
+[[ -f $hd/seal-done/a.txt && -f $hd/seal-done/folder/sub/b.txt && ! -e $w/rc/a.txt && ! -e $w/rc/folder ]] && ok "right-click: originals moved to seal-done/" || bad "right-click: originals moved to seal-done/"
+[[ -f $w/rc/c.smsn && -f $hd/seal/inhot.txt ]] && ok "right-click: .smsn and the hot-folder file left where they were" || bad "right-click: .smsn and hot-folder file left"
+grep -q "Sealed 2, 2 not sealed" "$w/notes" && ok "right-click notification: 2 sealed, 2 not" || { bad "right-click notification"; cat "$w/notes"; }
+expect "Seal with Samson: another a.txt -> 'a (2).txt' on both sides" env NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="$w/rc2/a.txt" "$sc/Seal with Samson"
+[[ -f "$hd/sealed/a (2).txt.smsn" && -f "$hd/seal-done/a (2).txt" && $(cat "$hd/seal-done/a.txt") == one ]] && ok "no overwrite: the first a.txt is untouched" || bad "no overwrite"
+grep -q "Sealed 1 item" "$w/notes" && ok "notification says where: Samson/sealed" || bad "notification says where"
+if command -v dbus-run-session >/dev/null && [[ -n $py ]]; then
+    mkdir -p "$w/rc3"; echo three > "$w/rc3/Scott's notes.txt"
+    expect "right-click note on the real bus: GNOME's app route, apostrophe + two lines intact" dbus-run-session -- bash -c "
+        $py '$here/notify_mock.py' '$w/bus3.got' & sleep 1
+        env -u SAMSON_NOTIFY_LOG NAUTILUS_SCRIPT_SELECTED_FILE_PATHS=\"$w/rc3/Scott's notes.txt\" '$sc/Seal with Samson'; kill %1
+        grep -q \"^gtk|io.github.example.Samson|samson-.*|Sealed 1 item|In Samson/sealed:\" '$w/bus3.got' && grep -q \"Scott's notes.txt.smsn\" '$w/bus3.got' && ! grep -q '^fdo|' '$w/bus3.got'"
+fi
+rm -f "$hd/seal/inhot.txt"
+expect "the right-click folder seal opens with the paper code" bash -c "echo '$code' | '$cli' --keyring '$ring' open --recovery -o '$w/hotout' '$hd/sealed/folder.tar.zst.smsn' && [[ \$(tar --zstd -xOf '$w/hotout/folder.tar.zst' folder/sub/b.txt) == two ]]"
+expect "install-desktop.sh --uninstall" env SAMSON_NO_SYSTEMD=1 "$here/../tools/install-desktop.sh" --uninstall
+[[ ! -e "$sc/Seal with Samson" && ! -e "$XDG_CONFIG_HOME/systemd/user/samsond.service" && ! -e "$XDG_DATA_HOME/dbus-1/services/io.github.example.Samson.service" && ! -e "$XDG_DATA_HOME/gnome-shell/extensions/samson@scott8420.github.io" ]] && ok "uninstall removed them (tile + D-Bus service too)" || bad "uninstall removed them"
 echo "-- removal --"
 fp=$(grep -B3 '"label": "5Ci"' -A3 "$ring" | sed -n 's/.*"fp": "\([0-9a-f]*\)".*/\1/p')
 expect "remove a YubiKey" S keys remove "$fp"
 expect_fail "seal refused with one YubiKey left" S seal "$w/files/note.txt"
+echo "-- hot folder: keys not ready --"
+echo "wait" > "$hd/seal/later.txt"
+rc=0; D --once || rc=$?
+[[ $rc -eq 3 && -f $hd/seal/later.txt && ! -e $hd/sealed/later.txt.smsn ]] && ok "one YubiKey left: the file waits in seal/" || bad "one YubiKey left: the file waits (rc=$rc)"
+grep -q "Hot folder is waiting" "$w/notes" && ok "told: hot folder is waiting" || bad "told: hot folder is waiting"
 
 echo "-----------------------------------------------"
 echo "$pass pass / $fail fail"

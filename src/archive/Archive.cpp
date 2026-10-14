@@ -647,4 +647,152 @@ std::vector<SetInfo> list_sets(const fs::path& outbox) {
     return v;
 }
 
+// ── one folder -> one sealed tar.zst (s009) ─────────────────────────────────
+namespace {
+struct BundleReader {
+    std::istream& in;
+    vault::OpenReader open;
+    std::vector<std::uint8_t> buf = std::vector<std::uint8_t>(1 << 16);
+    std::exception_ptr err;
+    struct ::archive* a = nullptr;
+    BundleReader(std::istream& i, const vault::Secret& fk) : in(i), open(i, fk) {
+        a = archive_read_new();
+        archive_read_support_filter_zstd(a);
+        archive_read_support_format_tar(a);
+        if (archive_read_open(a, this, nullptr, &BundleReader::on_read, nullptr) != ARCHIVE_OK) {
+            if (err) std::rethrow_exception(err);
+            la_fail(a, "opening the sealed folder");
+        }
+    }
+    ~BundleReader() { if (a) archive_read_free(a); }
+    static la_ssize_t on_read(struct ::archive*, void* ctx, const void** out) {
+        auto* r = static_cast<BundleReader*>(ctx);
+        try {
+            const std::size_t n = r->open.read(r->buf.data(), r->buf.size());
+            *out = r->buf.data();
+            return static_cast<la_ssize_t>(n);
+        } catch (...) { r->err = std::current_exception(); return -1; }
+    }
+    void drain() {
+        if (err) std::rethrow_exception(err);
+        while (open.read(buf.data(), buf.size())) {}
+    }
+};
+
+[[noreturn]] void proof_fail(const std::string& why) {
+    throw Error(Errc::Corrupt, "proof: " + why);
+}
+
+void prove_bundle(const fs::path& out, const fs::path& dir, const vault::Secret& fk, const BundleResult& made) {
+    std::ifstream f(out, std::ios::binary);
+    if (!f) throw Error(Errc::Io, "proof: cannot re-read the sealed folder");
+    BundleReader r(f, fk);
+    const std::string top = dir.filename().string();
+    BundleResult seen;
+    archive_entry* e = nullptr;
+    std::vector<char> disk(1 << 16), data(1 << 16);
+    for (;;) {
+        const int rc = archive_read_next_header(r.a, &e);
+        if (r.err) std::rethrow_exception(r.err);
+        if (rc == ARCHIVE_EOF) break;
+        if (rc < ARCHIVE_WARN) la_fail(r.a, "proof: reading the sealed folder");
+        const std::string path = archive_entry_pathname(e);
+        if (path != top && path.rfind(top + "/", 0) != 0) proof_fail("an entry outside the folder");
+        const fs::path abs = dir.parent_path() / path;
+        const auto type = archive_entry_filetype(e);
+        if (type == AE_IFDIR) {
+            if (!fs::is_directory(fs::symlink_status(abs))) proof_fail("a folder is missing");
+            ++seen.dirs;
+        } else if (type == AE_IFLNK) {
+            std::error_code ec;
+            if (fs::read_symlink(abs, ec).string() != archive_entry_symlink(e)) proof_fail("a link differs");
+            ++seen.links;
+        } else if (type == AE_IFREG) {
+            std::ifstream df(abs, std::ios::binary);
+            if (!df) proof_fail("a file can no longer be read");
+            std::uint64_t n = 0;
+            for (;;) {
+                const la_ssize_t got = archive_read_data(r.a, data.data(), data.size());
+                if (r.err) std::rethrow_exception(r.err);
+                if (got < 0) la_fail(r.a, "proof: reading file data");
+                if (got == 0) break;
+                df.read(disk.data(), got);
+                if (df.gcount() != got || std::memcmp(disk.data(), data.data(), static_cast<std::size_t>(got)) != 0)
+                    proof_fail("a file does not read back as the original");
+                n += static_cast<std::uint64_t>(got);
+            }
+            if (df.peek() != std::char_traits<char>::eof()) proof_fail("a file is longer on disk than sealed");
+            ++seen.files;
+            seen.bytes += n;
+        } else {
+            proof_fail("an unexpected entry type");
+        }
+    }
+    r.drain();
+    if (seen.files != made.files || seen.dirs != made.dirs || seen.links != made.links || seen.bytes != made.bytes)
+        proof_fail("the counts differ");
+}
+}  // namespace
+
+BundleResult seal_folder(const fs::path& dir, const fs::path& out, const std::vector<vault::Recipient>& rs) {
+    vault::check_policy(rs);
+    std::error_code ec;
+    if (!fs::is_directory(fs::symlink_status(dir, ec))) throw Error(Errc::Io, "not a folder: " + dir.filename().string());
+    if (fs::exists(out, ec)) throw Error(Errc::Io, "output already exists: " + out.filename().string());
+    fs::path part = out;
+    part += ".part";
+    const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) throw Error(Errc::Io, "cannot create " + part.filename().string());
+    ::close(fd);
+
+    BundleResult made;
+    vault::Secret fk;
+    try {
+        {
+            std::ofstream os(part, std::ios::binary | std::ios::trunc);
+            if (!os) throw Error(Errc::Io, "cannot write " + part.filename().string());
+            vault::SealWriter sw(os, rs, {}, &fk);
+            Profile none;                     // no excludes: the folder as it is
+            CreateResult res;
+            Writer w;
+            w.sw = &sw;
+            w.prof = &none;
+            w.res = &res;
+            std::unique_ptr<struct ::archive, ArchiveFree> a(archive_write_new());
+            w.a = a.get();
+            w.check(archive_write_set_format_pax_restricted(w.a), "tar format");
+            w.check(archive_write_add_filter_zstd(w.a), "zstd filter");
+            w.check(archive_write_set_filter_option(w.a, "zstd", "compression-level", "3"), "zstd level");
+            w.check(archive_write_set_bytes_in_last_block(w.a, 1), "block padding");
+            w.check(archive_write_open2(w.a, &w, nullptr, &Writer::on_write, nullptr, nullptr), "open archive");
+            w.walk(dir, dir.filename().string(), fs::path());
+            // The archive keeps going past a bad file; one sealed folder must not.
+            if (!res.skipped.empty())
+                throw Error(Errc::Io, "could not read all of the folder (" + res.skipped.front().path + ": " +
+                                      res.skipped.front().why + ")");
+            w.check(archive_write_close(w.a), "closing archive");
+            sw.finish();
+            os.close();
+            if (!os) throw Error(Errc::Io, "write failed");
+            made = {res.files, res.dirs, res.links, res.bytes_in};
+        }
+        if (const int sfd = ::open(part.c_str(), O_RDONLY); sfd >= 0) {
+            const int rc = ::fsync(sfd);
+            ::close(sfd);
+            if (rc != 0) throw Error(Errc::Io, "write failed (fsync)");
+        }
+        fs::rename(part, out);
+    } catch (...) {
+        fs::remove(part, ec);
+        throw;
+    }
+    try {
+        prove_bundle(out, dir, fk, made);
+    } catch (...) {
+        fs::remove(out, ec);
+        throw;
+    }
+    return made;
+}
+
 }  // namespace samson::archive

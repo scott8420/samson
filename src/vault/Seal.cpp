@@ -129,12 +129,14 @@ Secret find_file_key(const Head& h, const std::vector<const Identity*>& ids) {
 }  // namespace
 
 // ── seal ────────────────────────────────────────────────────────────────────
-SealWriter::SealWriter(std::ostream& out, const std::vector<Recipient>& rs, const Policy& p)
+SealWriter::SealWriter(std::ostream& out, const std::vector<Recipient>& rs, const Policy& p,
+                       Secret* keep)
     : m_out(out), m_buf(kChunk) {
     check_policy(rs, p);
 
     Secret file_key(kFileKey);
     crypto::random(file_key.data(), file_key.size());
+    if (keep) *keep = Secret(file_key.data(), file_key.size());
 
     std::vector<Stanza> stanzas;
     for (const auto& r : rs) {
@@ -208,6 +210,14 @@ OpenReader::OpenReader(std::istream& in, const std::vector<const Identity*>& ids
     : m_in(in), m_ct(kChunk + crypto::kGcmTag), m_pt(kChunk) {
     const Head h = read_head(in, true);
     Secret file_key = find_file_key(h, ids);
+    if (!crypto::ct_equal(header_mac(file_key, h.line), h.mac))
+        throw Error(Errc::HeaderMac, "header does not authenticate");
+    m_key = crypto::hkdf_sha256(file_key.data(), file_key.size(), h.nonce, kInfoPayload, 32);
+}
+
+OpenReader::OpenReader(std::istream& in, const Secret& file_key)
+    : m_in(in), m_ct(kChunk + crypto::kGcmTag), m_pt(kChunk) {
+    const Head h = read_head(in, true);
     if (!crypto::ct_equal(header_mac(file_key, h.line), h.mac))
         throw Error(Errc::HeaderMac, "header does not authenticate");
     m_key = crypto::hkdf_sha256(file_key.data(), file_key.size(), h.nonce, kInfoPayload, 32);
@@ -296,6 +306,13 @@ void via_part(const fs::path& in, const fs::path& out, Fn&& fn) {
             os.close();
             if (!os) throw Error(Errc::Io, "write failed");
         }
+        // On the platter before the name: a crash never leaves an empty file
+        // under the real name (ARC backlog, s001).
+        if (const int sfd = ::open(part.c_str(), O_RDONLY); sfd >= 0) {
+            const int r = ::fsync(sfd);
+            ::close(sfd);
+            if (r != 0) throw Error(Errc::Io, "write failed (fsync)");
+        }
         fs::rename(part, out);
     } catch (...) {
         fs::remove(part, ec);
@@ -312,6 +329,51 @@ void seal_file(const fs::path& in, const fs::path& out,
 
 void open_file(const fs::path& in, const fs::path& out, const std::vector<const Identity*>& ids) {
     via_part(in, out, [&](std::istream& i, std::ostream& o) { open_stream(i, o, ids); });
+}
+
+void seal_file_proved(const fs::path& in, const fs::path& out,
+                      const std::vector<Recipient>& rs, const Policy& p) {
+    check_policy(rs, p);
+    Secret fk;
+    via_part(in, out, [&](std::istream& i, std::ostream& o) {
+        SealWriter w(o, rs, p, &fk);
+        Secret buf(kChunk);
+        for (;;) {
+            const std::size_t n = read_full(i, buf.data(), kChunk);
+            if (n) w.write(buf.data(), n);
+            if (n < kChunk) break;
+        }
+        w.finish();
+    });
+    std::error_code ec;
+    try {
+        // Every recipient named in the header, nothing extra.
+        {
+            std::ifstream s(out, std::ios::binary);
+            std::set<std::string> named;
+            for (const auto& x : inspect(s)) named.insert(x.fp_hex);
+            if (named.size() != rs.size()) throw Error(Errc::Corrupt, "proof: wrong number of recipients");
+            for (const auto& r : rs)
+                if (!named.count(r.key.fingerprint_hex()))
+                    throw Error(Errc::Corrupt, "proof: a recipient is missing from the header");
+        }
+        // The bytes on disk open to exactly the original.
+        std::ifstream sealed(out, std::ios::binary), orig(in, std::ios::binary);
+        if (!sealed || !orig) throw Error(Errc::Io, "proof: cannot re-read");
+        OpenReader r(sealed, fk);
+        Secret a(kChunk), b(kChunk);
+        for (;;) {
+            const std::size_t n = r.read(a.data(), kChunk);
+            const std::size_t m = read_full(orig, b.data(), kChunk);
+            if (n != m || std::memcmp(a.data(), b.data(), n) != 0)
+                throw Error(Errc::Corrupt, "proof: the sealed copy does not read back as the original");
+            if (n == 0) break;
+        }
+    } catch (const Error& e) {
+        fs::remove(out, ec);
+        if (e.code() == Errc::Corrupt || e.code() == Errc::Io) throw;
+        throw Error(Errc::Corrupt, std::string("proof: ") + e.what());
+    }
 }
 
 }  // namespace samson::vault

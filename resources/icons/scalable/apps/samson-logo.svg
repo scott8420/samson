@@ -1,8 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 2508.000000 2508.000000">
-  <!-- Samson's logo (Scott's art, traced with potrace, s007: "lean", 879
-       nodes). The cut-outs are filled white underneath, so it reads on a
-       dark theme too. -->
-  <g transform="translate(0.000000,2508.000000) scale(0.100000,-0.100000)">
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 1372 1372">
+  <!-- Samson's logo (s010): the head shot from Scott's art, mirrored so the
+       head tilts right; Scott's pick (18:14). The full art is kept beside
+       it: samson-logo-full.svg (as drawn), -full-mirrored.svg. -->
+  <defs><clipPath id="c"><rect width="1372" height="1372" rx="260"/></clipPath></defs>
+  <g clip-path="url(#c)">
+    <rect width="1372" height="1372" fill="#ffffff"/>
+    <g transform="translate(-524,-490) translate(2508,0) scale(-1,1)">
+      <g transform="translate(0.000000,2508.000000) scale(0.100000,-0.100000)">
     <path fill="#ffffff" d="M4545 25039 c-2332 -119 -3908 -1562 -4309 -3945 -77 -457 -94 -763
 -106 -1828 -28 -2596 -20 -14161 10 -14546 98 -1271 468 -2234 1164 -3030 843
 -962 2007 -1510 3401 -1600 309 -20 15508 -16 15765 5 1235 96 2248 538 3064
@@ -295,5 +299,7 @@ c847 -897 1318 -1129 2452 -1208 201 -14 184 -1 521 -401 410 -485 680 -692
 -262 -1123 -301 -47 -6 -94 -12 -105 -15 -47 -10 -48 -2 -21 241 51 462 74
 647 136 1109 234 1735 312 2493 335 3270 9 275 0 251 93 259 42 4 118 15 167
 25 124 26 134 25 139 -1z"/>
+  </g>
+    </g>
   </g>
 </svg>

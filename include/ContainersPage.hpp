@@ -28,6 +28,8 @@
 //   Grow…            locked only; the filesystem fills it at the next Open
 //   Add Existing… / Remove from List   the list only (undoable, Ctrl+Z);
 //                    the file is never touched
+//   ☆ (per row)      the default container -- the GNOME tile's switch opens
+//                    it (s011). One at most; undoable.
 //
 // Auto-lock: the Shell calls lock_all() when the screen locks and when Samson
 // quits. Runs borrow the Shell's Runner, like the Archive pages.
@@ -68,6 +70,9 @@ public:
     // log ("screen locked", "quit").
     std::vector<std::string> lock_all(const std::string& why);
     bool any_open();
+    // s011: the GNOME tile's Open -- select the file (adding it to the list
+    // if it is not there) and press Open for it.
+    void open_file(const std::filesystem::path& file);
 
 private:
     enum class Kind { None, Create, Open, Lock, Grow };
@@ -79,6 +84,7 @@ private:
     void on_lock();
     void on_grow();
     void on_remove();
+    void on_star(const std::string& id);
     void on_cancel();
     void add_files(const std::vector<std::filesystem::path>& files);
     void create(std::filesystem::path file, std::uint64_t size);

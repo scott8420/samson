@@ -689,22 +689,43 @@ int main() {
             check("boxes: redo removes again", x.b.ids() == std::vector<std::string>{B});
             check("boxes: remove of an unlisted one is no step", !bx::remove(x.j, x.b, "/nope.samson"));
             check("boxes: nothing went around the door", x.b.strays() == 0);
+            // s011: the default container (the tile's switch opens it)
+            x.j.undo();                                    // A back: [A, B]
+            check("default: none to start", x.b.default_id().empty());
+            check("default: set is a step", bx::toggle_default(x.j, x.b, B) && x.b.default_id() == B);
+            check("default: label", x.j.undo_label() == "Make “Photos.samson” the default", x.j.undo_label());
+            Boxes d3 = disk(); d3.load();
+            check("default: on disk", d3.default_id() == B);
+            check("default: moving it is ONE step", bx::toggle_default(x.j, x.b, A) && x.b.snapshot() == (std::vector<std::string>{"*" + A, B}));
+            x.j.undo();
+            check("default: undo moves it back", x.b.snapshot() == (std::vector<std::string>{A, "*" + B}));
+            check("default: toggling the default clears it", bx::toggle_default(x.j, x.b, B) && x.b.default_id().empty());
+            x.j.undo();
+            check("default: remove the default clears it", bx::remove(x.j, x.b, B) && x.b.default_id().empty());
+            Boxes d4 = disk(); d4.load();
+            check("default: ...on disk too", d4.default_id().empty());
+            x.j.undo();
+            check("default: undo remove brings the star back", x.b.snapshot() == (std::vector<std::string>{A, "*" + B}));
+            Boxes d5 = disk(); d5.load();
+            check("default: ...on disk too", d5.snapshot() == x.b.snapshot());
+            check("default: unlisted is no step", !bx::toggle_default(x.j, x.b, "/nope.samson"));
+            check("default: still nothing around the door", x.b.strays() == 0);
         }
         for (const auto& v : bx::verbs()) {
             fs::remove(file);
             Fix x(file);
             bx::add(x.j, x.b, A);
             x.j.clear();
-            const auto before = x.b.ids();
+            const auto before = x.b.snapshot();
             v.run(x.j, x.b, A);
-            const auto after = x.b.ids();
+            const auto after = x.b.snapshot();
             check("boxes gate/" + v.name + ": through the one door", x.b.strays() == 0);
             check("boxes gate/" + v.name + ": is a step", x.j.size() == 1 && after != before);
             x.j.undo();
             Boxes d = disk(); d.load();
-            check("boxes gate/" + v.name + ": undo puts it back, on disk too", x.b.ids() == before && d.ids() == before);
+            check("boxes gate/" + v.name + ": undo puts it back, on disk too", x.b.snapshot() == before && d.snapshot() == before);
             x.j.redo();
-            check("boxes gate/" + v.name + ": redo reproduces it", x.b.ids() == after);
+            check("boxes gate/" + v.name + ": redo reproduces it", x.b.snapshot() == after);
         }
         {
             Fix x(file);

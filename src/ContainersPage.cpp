@@ -452,6 +452,30 @@ void ContainersPage::on_remove() {
     reload();
 }
 
+void ContainersPage::open_file(const fs::path& file) {
+    if (busy()) { status("Busy -- try again when this finishes.", "warning"); return; }
+    std::error_code ec;
+    const std::string id = fs::absolute(file, ec).lexically_normal().string();
+    if (!m_boxes.get(id)) bx::add(m_journal, m_boxes, id);
+    m_sel = id;
+    reload();
+    for (const auto& r : m_rows)
+        if (r.id == id) { on_open(); return; }
+}
+
+void ContainersPage::on_star(const std::string& id) {
+    if (busy()) return;
+    const bool was = m_boxes.default_id() == id;
+    if (bx::toggle_default(m_journal, m_boxes, id)) {
+        const std::string nm = fs::path(id).stem().string();
+        status(was ? "No default container now (Ctrl+Z puts the star back)."
+                   : nm + " is the default -- the GNOME tile's switch opens it (Ctrl+Z undoes).", "dim-label");
+        if (!m_boxes.last_error().empty()) m_host.alert("Could not save the list", m_boxes.last_error());
+    }
+    m_sel = id;
+    reload();
+}
+
 void ContainersPage::on_cancel() {
     if (!busy() || !m_stop) return;
     *m_stop = true;
@@ -685,6 +709,20 @@ void ContainersPage::repaint() {
         st->set_ellipsize(Pango::EllipsizeMode::START);
         st->set_max_width_chars(40);
         hb->append(*st);
+        // s011: the star -- the default container, the one the GNOME tile's
+        // switch opens. One at most; a step (Ctrl+Z), like Remove.
+        const bool def = m_boxes.default_id() == r.id;
+        auto star = Gtk::make_managed<Gtk::Button>();
+        star->set_name("containers.default." + fs::path(r.id).stem().string());
+        star->set_icon_name(def ? "starred-symbolic" : "non-starred-symbolic");
+        star->add_css_class("flat");
+        star->set_valign(Gtk::Align::CENTER);
+        star->set_tooltip_text(def ? "The default -- the GNOME tile's switch opens this one (click to clear)"
+                                   : "Make this the default -- the GNOME tile's switch opens it");
+        star->set_sensitive(!busy());
+        const std::string id = r.id;
+        star->signal_clicked().connect([this, id] { on_star(id); });
+        hb->append(*star);
         row->set_child(*hb);
         m_list.append(*row);
         if (r.id == m_sel) m_list.select_row(*row);

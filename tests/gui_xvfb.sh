@@ -74,19 +74,21 @@ echo "-- lock, then opening asks again --"
 xdotool key ctrl+l; sleep 0.8
 chk "locked" logged "\[keys\] \[info\] locked"
 quit; FILES=($W/files/old.txt.smsn); app SAMSON_PKCS11_MODULE=$mod
-go; shot 06-asks-again
+# s009: only .smsn handed over (right-click -> Open with Samson): no button
+# press -- the PIN is asked at once.
+shot 06-asks-again
 xdotool type --delay 20 123456; xdotool key Return; sleep 2.5
-chk "second open after a fresh start: PIN asked, opened as \"old (2).txt\"" test -e "$W/run/samson/open/old (2).txt"
+chk "Open with Samson (only .smsn handed over): PIN asked at once, no button pressed, opened as \"old (2).txt\"" test -e "$W/run/samson/open/old (2).txt"
 quit
 
 echo "-- no YubiKey: the paper code --"
 FILES=($W/files/old.txt.smsn); app SAMSON_PKCS11_MODULE=/nonexistent.so
-go; shot 07-no-yubikey
+shot 07-no-yubikey
 xdotool mousemove 276 97 click 1; sleep 1.2       # "Use Paper Code"
 xdotool type --delay 10 "C${code:1}"; xdotool key Return; sleep 1.2; shot 08-paper-typo
 [[ -e "$W/run/samson/open/old (3).txt" ]] && bad "typo opened a file" || ok "typo opened nothing"
 xdotool key ctrl+a; xdotool type --delay 10 "$(echo "$code" | tr 'A-Z' 'a-z' | sed 's/ /-/g')"; xdotool key Return; sleep 2.5; shot 09-paper-done
-chk "opened with the paper code (lower case, dashes)" test -e "$W/run/samson/open/old (3).txt"
+chk "opened with the paper code (lower case, dashes), no button pressed" test -e "$W/run/samson/open/old (3).txt"
 quit
 
 echo "-- no secrets in the log --"

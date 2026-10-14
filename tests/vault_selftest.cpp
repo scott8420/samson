@@ -327,6 +327,32 @@ int main() {
         check("policy refusal: no output", !fs::exists(dir / "weak.smsn") && !fs::exists(dir / "weak.smsn.part"));
         expect_err("same file in and out: refused", Errc::Io,
                    [&] { v::seal_file(dir / "taxes.pdf", dir / "taxes.pdf", rs); });
+
+        // s009: seal + prove (the hot folder's path; rung 1 of the ladder).
+        v::seal_file_proved(dir / "taxes.pdf", dir / "proved.smsn", rs);
+        check("proved seal: written, no .part", fs::exists(dir / "proved.smsn") && !fs::exists(dir / "proved.smsn.part"));
+        v::open_file(dir / "proved.smsn", dir / "proved.pdf", {r.get()});
+        check("proved seal: the paper key opens it to the original", slurp(dir / "proved.pdf") == pt);
+        std::ofstream(dir / "empty.txt", std::ios::binary).close();
+        v::seal_file_proved(dir / "empty.txt", dir / "empty.smsn", rs);
+        v::open_file(dir / "empty.smsn", dir / "empty.out", {a.get()});
+        check("proved seal: an empty file", fs::exists(dir / "empty.out") && fs::file_size(dir / "empty.out") == 0);
+        {
+            v::Secret fk;
+            std::ostringstream os;
+            { v::SealWriter w(os, rs, {}, &fk); w.write(reinterpret_cast<const std::uint8_t*>(pt.data()), pt.size()); w.finish(); }
+            check("kept file key is 32 bytes", fk.size() == 32);
+            std::istringstream is(os.str());
+            v::OpenReader rd(is, fk);
+            std::string back(pt.size() + 10, '\0');
+            const std::size_t n = rd.read(reinterpret_cast<std::uint8_t*>(back.data()), back.size());
+            check("open with the kept file key: same bytes", n == pt.size() && back.substr(0, n) == pt);
+            v::Secret other(32);
+            expect_err("open with a different file key: header MAC fails", Errc::HeaderMac,
+                       [&] { std::istringstream i2(os.str()); v::OpenReader r2(i2, other); });
+        }
+        expect_err("proved seal: policy still refused", Errc::Policy,
+                   [&] { v::seal_file_proved(dir / "taxes.pdf", dir / "weak2.smsn", {rs[0], rs[2]}); });
         fs::remove_all(dir);
     }
 

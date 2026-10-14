@@ -3,6 +3,7 @@
 
 #include <vector>
 #include "Shell.hpp"
+#include "DropWindow.hpp"
 #include "Appearance.hpp"
 #include "Log.hpp"
 
@@ -43,10 +44,57 @@ void App::on_startup() {
         std::vector<Glib::ustring> accels(s.accels.begin(), s.accels.end());
         set_accels_for_action(s.action, accels);
     }
+    // s011: the tile's way in (see App.hpp).
+    add_action_with_parameter("open-container", Glib::VARIANT_TYPE_STRING, [this](const Glib::VariantBase& v) {
+        const std::string file = Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(v).get();
+        if (auto lg = log::get(log::Area::App)) lg->info("tile: open a container");
+        Shell* s = ensure_shell();
+        s->present();
+        s->open_container(file);
+    });
+    add_action("drop", [this] { show_drop(); });
+    add_action("containers", [this] {
+        Shell* s = ensure_shell();
+        s->present();
+        s->show_page("containers");
+    });
+}
+
+void App::show_drop() {
+    ensure_setup();
+    if (!m_drop) {
+        m_drop = new DropWindow();
+        add_window(*m_drop);
+        m_drop->signal_hide().connect([this] {
+            delete m_drop;        // waits for the item being sealed, if any
+            m_drop = nullptr;
+        });
+    }
+    m_drop->present();
+    if (auto lg = log::get(log::Area::App)) lg->info("drop window shown");
 }
 
 Shell* App::ensure_shell() {
     if (m_shell) return m_shell;
+    ensure_setup();
+    m_shell = new Shell();       // owned here; deleted when it is hidden
+    add_window(*m_shell);
+    // A gtkmm window is only HIDDEN by close; without this the process kept
+    // running with the key unlocked (s006, Scott). Deleting it removes the
+    // application's last window, so Samson exits; ~Shell stops any run and
+    // the identity's destructor logs out of the YubiKey.
+    m_shell->signal_hide().connect([this] {
+        delete m_shell;
+        m_shell = nullptr;
+    });
+    m_shell->build_ui();
+    if (auto lg = log::get(log::Area::App)) lg->info("Samson activated");
+    return m_shell;
+}
+
+void App::ensure_setup() {
+    if (m_setup) return;
+    m_setup = true;
     // The desktop's light/dark preference, first, before any window (GTK4
     // does not follow it on its own; Samson does not link libadwaita).
     appearance::follow_system();
@@ -71,20 +119,6 @@ Shell* App::ensure_shell() {
         ".card    { border-radius: 8px; border: 1px solid alpha(currentColor, 0.15); }");
     if (auto display = Gdk::Display::get_default())
         Gtk::StyleContext::add_provider_for_display(display, css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-
-    m_shell = new Shell();       // owned here; deleted when it is hidden
-    add_window(*m_shell);
-    // A gtkmm window is only HIDDEN by close; without this the process kept
-    // running with the key unlocked (s006, Scott). Deleting it removes the
-    // application's last window, so Samson exits; ~Shell stops any run and
-    // the identity's destructor logs out of the YubiKey.
-    m_shell->signal_hide().connect([this] {
-        delete m_shell;
-        m_shell = nullptr;
-    });
-    m_shell->build_ui();
-    if (auto lg = log::get(log::Area::App)) lg->info("Samson activated");
-    return m_shell;
 }
 
 void App::on_activate() { ensure_shell()->present(); }
@@ -94,8 +128,8 @@ void App::on_open(const type_vec_files& files, const Glib::ustring&) {
     std::vector<std::string> paths;
     for (const auto& f : files)
         if (f) paths.push_back(f->get_path());
-    s->add_paths(paths);
     s->present();
+    s->open_from_outside(paths);
 }
 
 }  // namespace samson

@@ -19,6 +19,7 @@ split Shell, undo journal, the GTK-free core seam) carry over -- see
 tests/softhsm_e2e.sh          # optional: needs softhsm + opensc
 tests/gui_xvfb.sh             # optional: needs xvfb + xdotool + imagemagick too
 ./build/samson
+tools/install-desktop.sh      # once: menu entry, right-click Scripts, the hot folder service
 ```
 
 Fedora deps are at the top of `build.sh`.
@@ -32,9 +33,11 @@ Fedora deps are at the top of `build.sh`.
 | `src/vault/`, `include/vault/` | the crypto library, GTK-free, OpenSSL only | M1-M2 |
 | `src/archive/`, `include/archive/` | the yearly archive: profile, tar+zstd (libarchive), parts, verify, restore | M3 |
 | `cli/` | `samson-cli`: keys, seal, open, inspect, archive | M2-M3 |
-| `daemon/` | `samsond`, hot folder + D-Bus | M6 |
+| `daemon/` | `samsond`, the hot folder (D-Bus for the tile comes with M7) | M6 |
 | `nautilus/` | right-click Seal / Open | M6 |
 | `systemd/` | user unit for samsond | M6 |
+| `src/hot/`, `include/hot/` | `samson_hot`: the hot folder logic (GTK-free) | M6 |
+| `resources/desktop/` | .desktop entry + `.smsn` MIME type (`tools/install-desktop.sh`) | M6 |
 | `shell-extension/` | Quick Settings tile | M7 |
 | `tests/` | vault selftest, vector writer, `reference_open.py` (independent Python opener, `--paper`), `softhsm_e2e.sh` | M1-M2 |
 | `tools/` | `yubikey-setup.sh` -- puts the Samson key on a YubiKey | M2 |

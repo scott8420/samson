@@ -1,4 +1,6 @@
-# systemd user units (M6)
+# systemd user unit (M6, s009)
 
-`samsond.service` (and a .path unit if useful). Installed to
-`~/.config/systemd/user/`.
+`samsond.service.in` -> `~/.config/systemd/user/samsond.service`, filled in
+and enabled by `tools/install-desktop.sh` (starts at login, restarts if it
+fails). Logs: `journalctl --user -u samsond` -- counts only, never file
+names.

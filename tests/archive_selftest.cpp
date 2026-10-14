@@ -405,6 +405,39 @@ int main() {
         }
     }
 
+    // ── one folder -> one sealed tar.zst (s009, the hot folder) ─────────────
+    std::cout << "\n-- seal_folder (s009) --\n";
+    {
+        const fs::path fo = T / "bundle" / "Taxes 2025";
+        put(fo / "w2.pdf", rnd(300000));
+        put(fo / "empty.txt", "");
+        put(fo / "receipts" / "r1.txt", std::string(50000, 'r'));
+        put(fo / ".hidden", "kept too");
+        fs::create_symlink("w2.pdf", fo / "latest");
+        const fs::path out = T / "bundle" / "Taxes 2025.tar.zst.smsn";
+        const auto b = ar::seal_folder(fo, out, rs);
+        check("sealed: one file, no .part", fs::exists(out) && !fs::exists(T / "bundle" / "Taxes 2025.tar.zst.smsn.part"));
+        check("counts: 4 files, 2 folders, 1 link", b.files == 4 && b.dirs == 2 && b.links == 1,
+              std::to_string(b.files) + "/" + std::to_string(b.dirs) + "/" + std::to_string(b.links));
+        v::open_file(out, T / "bundle" / "t.tar.zst", {kr.get()});
+        fs::create_directories(T / "bundle" / "x");
+        const std::string cmd = "tar --zstd -xf '" + (T / "bundle" / "t.tar.zst").string() + "' -C '" +
+                                (T / "bundle" / "x").string() + "' && diff -r --no-dereference '" + fo.string() +
+                                "' '" + (T / "bundle" / "x" / "Taxes 2025").string() + "' >/dev/null";
+        check("the paper key opens it; plain tar --zstd unpacks the same folder", std::system(cmd.c_str()) == 0);
+        expect_err("refuses to overwrite", Errc::Io, [&] { (void)ar::seal_folder(fo, out, rs); });
+        expect_err("policy: one YubiKey refused", Errc::Policy,
+                   [&] { (void)ar::seal_folder(fo, T / "bundle" / "weak.smsn", {rs[0], rs[2]}); });
+        check("policy refusal: nothing written", !fs::exists(T / "bundle" / "weak.smsn") &&
+                                                 !fs::exists(T / "bundle" / "weak.smsn.part"));
+        // docs holds a pipe: the yearly archive skips it, a sealed folder refuses.
+        expect_err("a folder with a pipe in it: refused (fail closed)", Errc::Io,
+                   [&] { (void)ar::seal_folder(docs, T / "bundle" / "docs.smsn", rs); });
+        check("refusal: nothing left", !fs::exists(T / "bundle" / "docs.smsn") && !fs::exists(T / "bundle" / "docs.smsn.part"));
+        expect_err("not a folder: refused", Errc::Io,
+                   [&] { (void)ar::seal_folder(fo / "w2.pdf", T / "bundle" / "f.smsn", rs); });
+    }
+
     fs::remove_all(T);
     std::cout << "-----------------------------------------------\n"
               << g_pass << " pass / " << g_fail << " fail\n";

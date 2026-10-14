@@ -1,0 +1,14 @@
+[Unit]
+Description=Samson hot folder (seals ~/Samson/seal into ~/Samson/sealed)
+Documentation=file://@ROOT@/README.md
+
+[Service]
+Type=simple
+ExecStart=@BIN@/samsond
+Restart=on-failure
+RestartSec=5
+# Sealing needs only the public keys; it never asks for a PIN.
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

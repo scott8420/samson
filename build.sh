@@ -11,5 +11,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 cmake -B build
 cmake --build build -- -j"$(nproc)"
 echo ""
-echo "Built: ./build/samson, ./build/samson-cli, and the selftests"
+echo "Built: ./build/samson, ./build/samson-cli, ./build/samsond, and the selftests"
+echo "Desktop (once): tools/install-desktop.sh -- menu entry, right-click Scripts, the hot folder service"
 echo "Smoke: ./build/samson_selftest && ./build/samson_vault_selftest && ./build/samson_archive_selftest && ./build/samson_container_selftest"

@@ -1,0 +1,8 @@
+{
+  "uuid": "samson@scott8420.github.io",
+  "name": "Samson",
+  "description": "Samson's Quick Settings tile: containers open or locked (Lock, Open with the PIN), keys and hot-folder status, Drop Files to Seal, Lock All. Talks to samsond over D-Bus.",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "url": "https://github.com/scott8420/samson",
+  "version": 1
+}

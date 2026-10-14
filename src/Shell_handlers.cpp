@@ -46,6 +46,28 @@ void Shell::add_paths(const std::vector<std::string>& paths) {  // handler: drop
     queue_repaint();
 }
 
+void Shell::open_from_outside(const std::vector<std::string>& paths) {  // handler: Nautilus / Open With
+    if (m_runner.running()) { add_paths(paths); return; }
+    add_paths(paths);
+    bool opens = false, seals = false;
+    for (const auto& id : m_files.ids()) {
+        if (m_rows[id].st == RowState::St::Done) continue;
+        (core::files::kind_of(m_files.get(id)->path) == core::files::Kind::Seal ? seals : opens) = true;
+    }
+    if (!opens || seals) return;
+    m_stack.set_visible_child("files");
+    on_go();
+}
+
+void Shell::open_container(const std::string& file) {  // handler: the GNOME tile (s011)
+    m_stack.set_visible_child("containers");
+    if (m_containers) m_containers->open_file(file);
+}
+
+void Shell::show_page(const std::string& name) {  // handler: the GNOME tile (s011)
+    if (m_stack.get_child_by_name(name)) m_stack.set_visible_child(name);
+}
+
 void Shell::on_add_files() {  // handler: file chooser (several)
     auto dialog = Gtk::FileDialog::create();
     dialog->set_title("Add Files to Seal or Open");

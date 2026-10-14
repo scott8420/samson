@@ -62,6 +62,15 @@ public:
 
     void build_ui();                                       // category: glue
     void add_paths(const std::vector<std::string>& paths); // category: handler: files from the command line / Nautilus
+    // s009: right-click -> Open with Samson (and Open With). Adds the files;
+    // when everything waiting in the list is a .smsn, goes straight to the
+    // PIN (Scott, s009: "a context menu to decrypt"). Anything to SEAL in the
+    // list -> only added, nothing runs by surprise.
+    void open_from_outside(const std::vector<std::string>& paths); // category: handler
+    // s011 (M7): from the GNOME tile -- the Containers page, Open (PIN), or
+    // Show in Files if it is open already. Unlisted files are added first.
+    void open_container(const std::string& file);                  // category: handler
+    void show_page(const std::string& name);                       // category: handler
 
 private:
     // ── zones ──────────────────────────────────────────────────────────────

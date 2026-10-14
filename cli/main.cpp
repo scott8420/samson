@@ -9,7 +9,7 @@
 //   samson-cli keys test [--recovery]
 //   samson-cli keys setup --serial N --label NAME [--test-slot]   (s008: the guided setup, in a terminal)
 //   samson-cli keys yubikeys          (s008: each plugged-in key's PIV state; asks nothing, changes nothing)
-//   samson-cli seal FILE...
+//   samson-cli seal FILE...             (s009: each seal is re-read and checked before "sealed")
 //   samson-cli open FILE.smsn... [--recovery] [-o DIR]
 //   samson-cli inspect FILE.smsn...
 //   samson-cli archive init NAME --outbox DIR [--part-size 2G] SOURCE...
@@ -23,11 +23,16 @@
 //   samson-cli container close FILE | --all
 //   samson-cli container list | info FILE | add FILE | remove FILE
 //   samson-cli container grow FILE --size 20G       (locked; the filesystem grows at the next open)
+//   samson-cli hot status                (M6: the hot folder -- folders, files waiting, samsond running?)
+//   samson-cli hot seal PATH...          (M6: right-click Seal -- like the hot folder: the seal into
+//                                         ~/Samson/sealed, the original into ~/Samson/seal-done; a folder
+//                                         becomes one FOLDER.tar.zst.smsn)
 //
 // Global: --keyring PATH, --module PATH (PKCS#11 module, default libykcs11).
 
 #include "archive/Archive.hpp"
 #include "container/Container.hpp"
+#include "hot/Hot.hpp"
 #include "vault/Crypto.hpp"
 #include "vault/Error.hpp"
 #include "vault/Keyring.hpp"
@@ -485,7 +490,7 @@ int seal(Ctx& c, const Args& a) {
         const fs::path in = a.pos[i];
         fs::path out = in;
         out += ".smsn";
-        try { v::seal_file(in, out, rs); std::cout << "sealed  " << out.string() << "\n"; }
+        try { v::seal_file_proved(in, out, rs); std::cout << "sealed  " << out.string() << "  (checked)\n"; }
         catch (const v::Error& e) { ++bad; std::cerr << "FAILED  " << in.string() << ": " << e.what() << "\n"; }
     }
     return bad ? 1 : 0;
@@ -494,7 +499,11 @@ int seal(Ctx& c, const Args& a) {
 // RULES: plaintext never lands on the SSD by accident. Without -o, opened
 // files go to tmpfs (/run/user/UID/samson/open), gone at logout/reboot.
 fs::path open_dir(const Args& a) {
-    if (a.flag("-o")) return a.get("-o");
+    if (a.flag("-o")) {
+        // Scott, s009: an opened file never goes into the hot folder.
+        if (samson::hot::inside_seal(a.get("-o"))) throw std::runtime_error(samson::hot::refuse_open_into_seal());
+        return a.get("-o");
+    }
     const char* rt = std::getenv("XDG_RUNTIME_DIR");
     if (!rt || !*rt) throw std::runtime_error("no XDG_RUNTIME_DIR (tmpfs) -- give -o DIR");
     fs::path d = fs::path(rt) / "samson" / "open";
@@ -636,6 +645,7 @@ int archive_restore(Ctx& c, const Args& a) {
     // Restoring is always to a place Scott names (RULES: plaintext lands
     // where he picks) -- an archive may not fit in RAM.
     if (a.pos.size() < 3 || !a.flag("-o")) throw std::runtime_error("archive restore DIR -o OUT [GLOB...]");
+    if (samson::hot::inside_seal(a.get("-o"))) throw std::runtime_error(samson::hot::refuse_open_into_seal());
     std::vector<std::string> only(a.pos.begin() + 3, a.pos.end());
     fs::create_directories(a.get("-o"));
     const auto r = ar::restore(a.pos[2], opening_identities(c, a.flag("--recovery")), a.get("-o"), only,
@@ -813,6 +823,58 @@ int container_add(const Args& a, bool add) {
     return 0;
 }
 
+// ── hot folder (M6) ─────────────────────────────────────────────────────────
+int hot_status() {
+    const auto p = samson::hot::default_paths();
+    std::cout << "drop files in   " << p.seal.string() << "\n"
+              << "sealed into     " << p.sealed.string() << "\n"
+              << "originals kept  " << p.done.string() << "\n";
+    if (!fs::exists(p.seal)) { std::cout << "(not made yet -- samsond makes them when it starts)\n"; }
+    else { const auto n = samson::hot::Watcher(p).waiting(); std::cout << "waiting         " << n << (n == 1 ? " item" : " items") << "\n"; }
+    std::string state = "unknown";
+    if (FILE* f = popen("systemctl --user is-active samsond 2>/dev/null", "r")) {
+        char b[64] = {};
+        if (std::fgets(b, sizeof b, f)) { state = b; while (!state.empty() && state.back() == '\n') state.pop_back(); }
+        pclose(f);
+    }
+    std::cout << "samsond         " << state << (state == "active" ? "" : "  (tools/install-desktop.sh sets it up)") << "\n";
+    return 0;
+}
+
+int hot_seal(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("hot seal PATH...");
+    const auto p = samson::hot::default_paths();
+    const auto rs = c.ring.recipients();
+    v::check_policy(rs);
+    samson::hot::ensure(p);
+    int bad = 0;
+    for (std::size_t i = 2; i < a.pos.size(); ++i) {
+        const fs::path in = fs::absolute(a.pos[i]);
+        std::error_code ec;
+        if (samson::hot::inside_root(in, p)) {
+            ++bad; std::cerr << "FAILED  " << in.string() << ": already in " << p.root.string() << " (the hot folder seals what is in seal/)\n";
+            continue;
+        }
+        const auto st = fs::symlink_status(in, ec);
+        if (ec || !(fs::is_regular_file(st) || fs::is_directory(st))) {
+            ++bad; std::cerr << "FAILED  " << in.string() << ": not a file or folder\n";
+            continue;
+        }
+        if (fs::is_regular_file(st) && in.extension() == ".smsn") {
+            ++bad; std::cerr << "FAILED  " << in.string() << ": already sealed\n";
+            continue;
+        }
+        const auto r = samson::hot::process(in, p, rs);
+        if (r.ok) {
+            std::cout << "sealed  " << r.out.string() << "  (checked)\n" << "kept    " << r.kept.string() << "\n";
+            if (!r.why.empty()) std::cout << "note    " << r.why << "\n";
+        } else {
+            ++bad; std::cerr << "FAILED  " << in.string() << ": " << r.why << "\n";
+        }
+    }
+    return bad ? 1 : 0;
+}
+
 int usage() {
     std::cerr <<
         "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery] | yubikeys | setup --serial N --label L [--test-slot]\n"
@@ -823,6 +885,7 @@ int usage() {
         "samson-cli archive verify DIR [--deep] | list DIR [GLOB...] | restore DIR -o OUT [GLOB...]\n"
         "samson-cli container create FILE --size 10G | open FILE [--recovery] | close FILE|--all\n"
         "samson-cli container list | info FILE | add FILE | remove FILE | grow FILE --size 20G\n"
+        "samson-cli hot status | seal PATH...\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -861,6 +924,12 @@ int main(int argc, char** argv) {
             if (sub == "verify") return archive_verify(c, a);
             if (sub == "list") return archive_list(c, a);
             if (sub == "restore") return archive_restore(c, a);
+            return usage();
+        }
+        if (cmd == "hot") {
+            const std::string sub = a.pos.size() > 1 ? a.pos[1] : "status";
+            if (sub == "status") return hot_status();
+            if (sub == "seal") return hot_seal(c, a);
             return usage();
         }
         if (cmd == "container") {

@@ -1,0 +1,305 @@
+// samsond -- the hot folder (M6, s009). A systemd --user service.
+//
+// Watches ~/Samson/seal/ (inotify, sub-folders too). A dropped file, once it
+// has stopped changing, is sealed to both YubiKeys + the paper key into
+// ~/Samson/sealed/, PROVEN (re-read and compared), and only then is the
+// original moved to ~/Samson/seal-done/. A folder dropped in is ONE item:
+// bundled into a tar.zst first, sealed as FOLDER.tar.zst.smsn (s009). Sealing needs only the public keys:
+// no PIN, no touch -- it runs unattended. It never opens anything.
+//
+//   samsond                 run (systemd starts it at login)
+//   samsond --once          seal what is in seal/ now, then exit (no D-Bus)
+//
+// s011 (M7): it also answers the GNOME tile on the session bus -- status
+// (keys, the hot folder, containers) and Lock / Lock All. See Bus.hpp.
+//   --settle MS             how long a file must stay unchanged (default 3000)
+//   --keyring PATH          default ~/.config/samson/keyring.json
+//
+// Logs (stderr -> the journal) carry counts only -- no file names, no
+// contents (RULES: logs never hold secrets; names are data too). The desktop
+// notification shows names: it is on Scott's screen, not on disk.
+// $SAMSON_NOTIFY_LOG=FILE appends each notification there instead (tests).
+
+#include "Bus.hpp"
+#include "hot/Hot.hpp"
+#include "vault/Error.hpp"
+#include "vault/Keyring.hpp"
+#include "vault/Seal.hpp"
+
+#include <gio/gio.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/inotify.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+namespace v = samson::vault;
+namespace hot = samson::hot;
+
+namespace {
+
+volatile sig_atomic_t g_stop = 0;
+void on_signal(int) { g_stop = 1; }
+
+void log(const std::string& s) { std::cerr << "samsond: " << s << std::endl; }
+
+// s010: GNOME's app route first -- org.gtk.Notifications.AddNotification
+// with Samson's app id, the call GApplication makes (and Jot uses). GNOME
+// ACCEPTED the generic org.freedesktop Notify from this service ("delivered")
+// and showed nothing: it could not tie a systemd service to an app. Scott's
+// gdbus test of the app route (16:44) popped up at once. The freedesktop call
+// stays as the fallback for a desktop without org.gtk.Notifications.
+// Best effort: no session bus or no notification server is not an error.
+constexpr const char* kAppId = "io.github.example.Samson";
+
+bool missing_service(const GError* e) {
+    return e && e->domain == G_DBUS_ERROR &&
+           (e->code == G_DBUS_ERROR_SERVICE_UNKNOWN || e->code == G_DBUS_ERROR_NAME_HAS_NO_OWNER);
+}
+
+void notify(const std::string& summary, const std::string& body) {
+    if (const char* f = std::getenv("SAMSON_NOTIFY_LOG"); f && *f) {
+        std::ofstream(f, std::ios::app) << summary << " | " << body << "\n";
+        return;
+    }
+    GError* err = nullptr;
+    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
+    if (!bus) {
+        log(std::string("notification FAILED: no session bus") + (err ? std::string(" (") + err->message + ")" : ""));
+        if (err) g_error_free(err);
+        return;
+    }
+    static unsigned serial = 0;
+    const std::string id = "samsond-" + std::to_string(++serial);
+
+    GVariantBuilder n;
+    g_variant_builder_init(&n, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&n, "{sv}", "title", g_variant_new_string(summary.c_str()));
+    if (!body.empty()) g_variant_builder_add(&n, "{sv}", "body", g_variant_new_string(body.c_str()));
+    GVariant* r = g_dbus_connection_call_sync(
+        bus, "org.gtk.Notifications", "/org/gtk/Notifications", "org.gtk.Notifications",
+        "AddNotification", g_variant_new("(ssa{sv})", kAppId, id.c_str(), &n),
+        nullptr, G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &err);
+    if (r) {
+        log("notification delivered (GNOME app route)");
+        g_variant_unref(r);
+        g_object_unref(bus);
+        return;
+    }
+    const bool fall_back = missing_service(err);
+    log(std::string(fall_back ? "notification: no GNOME app route, trying freedesktop -- "
+                              : "notification FAILED (GNOME app route): ") + (err ? err->message : "?"));
+    g_clear_error(&err);
+    if (!fall_back) { g_object_unref(bus); return; }
+
+    GVariantBuilder actions, hints;
+    g_variant_builder_init(&actions, G_VARIANT_TYPE("as"));
+    g_variant_builder_init(&hints, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string(kAppId));
+    r = g_dbus_connection_call_sync(
+        bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications", "Notify",
+        g_variant_new("(susssasa{sv}i)", "Samson", 0u, kAppId,
+                      summary.c_str(), body.c_str(), &actions, &hints, -1),
+        G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &err);
+    if (r) { log("notification delivered (freedesktop)"); g_variant_unref(r); }
+    if (err) { log(std::string("notification FAILED: ") + err->message); g_error_free(err); }
+    g_object_unref(bus);
+}
+
+std::string names(const std::vector<fs::path>& v, const fs::path& base) {
+    std::string s;
+    std::size_t i = 0;
+    for (const auto& p : v) {
+        if (i == 5) { s += "\n...and " + std::to_string(v.size() - 5) + " more"; break; }
+        if (i++) s += "\n";
+        s += p.lexically_relative(base).string();
+    }
+    return s;
+}
+
+struct Daemon {
+    hot::Paths paths;
+    fs::path keyring;
+    std::chrono::milliseconds settle{3000};
+    hot::Watcher watcher;
+    bool blocked = false;     // keys not ready: told once, files wait
+    int failures = 0;
+    samsond::Bus* bus = nullptr;        // the tile's view (null with --once)
+    std::string last_seal;
+
+    Daemon(hot::Paths p, fs::path k) : paths(p), keyring(std::move(k)), watcher(std::move(p)) {}
+
+    // What the tile shows. Cheap: the keyring is a small JSON file.
+    void publish(bool sealing = false) {
+        if (!bus) return;
+        samsond::HotStatus s;
+        try {
+            v::check_policy(v::Keyring::load(keyring).recipients());
+            s.keys_ready = true;
+        } catch (const std::exception& e) { s.keys_note = e.what(); }
+        s.waiting = static_cast<unsigned>(watcher.waiting());
+        s.sealing = sealing;
+        s.last_seal = last_seal;
+        bus->set_hot(s);
+    }
+
+    void batch() {
+        const auto ready = watcher.ready(settle);
+        if (auto already = watcher.take_already_sealed(); !already.empty()) {
+            notify("Already sealed -- left in the hot folder",
+                   names(already, paths.seal) + "\n(.smsn files are not sealed twice)");
+            log(hot::files_word(already.size()) + " already sealed, left alone");
+        }
+        if (ready.empty()) return;
+
+        std::vector<v::Recipient> rs;
+        try {
+            rs = v::Keyring::load(keyring).recipients();
+            v::check_policy(rs);
+        } catch (const std::exception& e) {
+            if (!blocked) {
+                notify("Hot folder is waiting",
+                       "Your keys are not set up for sealing yet (" + std::string(e.what()) +
+                       "). The files stay in Samson/seal until they are.");
+                log("waiting: keys not ready (" + hot::files_word(ready.size()) + " held)");
+            }
+            blocked = true;
+            return;
+        }
+        if (blocked) log("keys ready again");
+        blocked = false;
+
+        std::vector<fs::path> done, bad;
+        std::size_t nfiles = 0, nfolders = 0;
+        std::string why;
+        publish(true);
+        for (const auto& f : ready) {
+            if (g_stop) break;
+            std::error_code ec;
+            const bool folder = fs::is_directory(fs::symlink_status(f, ec));
+            const auto r = hot::process(f, paths, rs);
+            if (r.ok) { done.push_back(r.out); (folder ? nfolders : nfiles)++; }
+            else {
+                bad.push_back(f);
+                watcher.failed(f);
+                if (why.empty()) why = r.why;
+            }
+        }
+        if (!done.empty()) {
+            notify("Sealed " + hot::items_word(nfiles, nfolders),
+                   "In Samson/sealed:\n" + names(done, paths.sealed) +
+                   "\nOriginals moved to Samson/seal-done.");
+            log("sealed and proved " + hot::items_word(nfiles, nfolders));
+            char hm[8] = "";
+            const std::time_t now = std::time(nullptr);
+            std::strftime(hm, sizeof hm, "%H:%M", std::localtime(&now));
+            last_seal = hot::items_word(nfiles, nfolders) + " at " + hm;
+        }
+        if (!bad.empty()) {
+            failures += static_cast<int>(bad.size());
+            notify("Could not seal " + hot::files_word(bad.size()),
+                   names(bad, paths.seal) + "\n" + why + "\nThey stay in Samson/seal.");
+            log("FAILED " + hot::files_word(bad.size()) + ": " + why);
+        }
+    }
+};
+
+void add_watches(int fd, const fs::path& root) {
+    const uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_MODIFY | IN_ATTRIB | IN_DELETE;
+    inotify_add_watch(fd, root.c_str(), mask);
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_directory(ec) && !it->is_symlink(ec)) inotify_add_watch(fd, it->path().c_str(), mask);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    bool once = false;
+    fs::path keyring;
+    long settle_ms = 3000;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--once") once = true;
+        else if (a == "--settle" && i + 1 < argc) settle_ms = std::atol(argv[++i]);
+        else if (a == "--keyring" && i + 1 < argc) keyring = argv[++i];
+        else {
+            std::cerr << "usage: samsond [--once] [--settle MS] [--keyring PATH]\n";
+            return 2;
+        }
+    }
+    if (keyring.empty()) keyring = v::Keyring::default_path();
+
+    Daemon d(hot::default_paths(), keyring);
+    try { hot::ensure(d.paths); }
+    catch (const std::exception& e) { log(std::string("cannot make the hot folders: ") + e.what()); return 1; }
+
+    if (once) {
+        d.settle = std::chrono::milliseconds(0);
+        d.batch();
+        if (d.blocked) return 3;
+        return d.failures ? 1 : 0;
+    }
+    d.settle = std::chrono::milliseconds(settle_ms);
+
+    samsond::Bus bus(notify);
+    d.bus = &bus;
+    bus.start();
+    d.publish();
+
+    struct sigaction sa{};
+    sa.sa_handler = on_signal;            // no SA_RESTART: poll() wakes
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+
+    const int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) { log("inotify unavailable"); return 1; }
+    add_watches(fd, d.paths.seal);
+    log("watching the hot folder");
+
+    bool dirty = true;    // the first look seals whatever waited while we were off
+    alignas(inotify_event) char buf[16384];
+    while (!g_stop) {
+        int timeout = -1;
+        if (dirty || d.watcher.pending()) timeout = 500;
+        else if (d.blocked) timeout = 10000;
+        else timeout = 5000;          // s011: the tile's keys / waiting numbers stay fresh
+        pollfd p{fd, POLLIN, 0};
+        const int n = poll(&p, 1, timeout);
+        if (g_stop) break;
+        if (n > 0 && (p.revents & POLLIN)) {
+            bool any = false, new_dir = false;
+            for (;;) {
+                const ssize_t len = read(fd, buf, sizeof buf);
+                if (len <= 0) break;
+                for (char* q = buf; q < buf + len;) {
+                    auto* e = reinterpret_cast<inotify_event*>(q);
+                    any = true;
+                    if (e->mask & IN_ISDIR) new_dir = true;
+                    if (e->mask & IN_Q_OVERFLOW) new_dir = true;
+                    q += sizeof(inotify_event) + e->len;
+                }
+            }
+            if (new_dir) add_watches(fd, d.paths.seal);
+            if (any) dirty = true;
+        }
+        if (!dirty && !d.watcher.pending() && !d.blocked) { d.publish(); continue; }
+        dirty = false;
+        d.batch();
+        d.publish();
+    }
+    close(fd);
+    log("stopped");
+    return 0;
+}
