@@ -136,6 +136,11 @@ public:
     // merge the inbox again. The window calls this when it is looked at.
     std::size_t refresh();
 
+    // s014 (Preferences -> Paths): the Samson folder moved -- every place
+    // under `from` (sealed, kept, source, the checks) now under `to`.
+    // Re-read first (under the lock), then re-sealed. Returns rows changed.
+    std::size_t relocate(const std::filesystem::path& from, const std::filesystem::path& to);
+
 private:
     Catalog() = default;
     void load_db();

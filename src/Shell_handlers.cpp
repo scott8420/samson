@@ -1,4 +1,6 @@
 #include "Shell.hpp"
+#include "PreferencesWindow.hpp"
+#include "prefs/Settings.hpp"
 #include "HealthPage.hpp"
 #include "PaperKeyDialog.hpp"
 #include "KeysHelp.hpp"
@@ -269,6 +271,22 @@ void Shell::on_remove_key(const std::string& fp) {  // handler
     });
 }
 
+void Shell::on_preferences() {  // handler (s014, M10 CP2)
+    if (!m_prefs_window) {
+        PreferencesWindow::Host h;
+        h.catalog = [this] { return m_catalog ? m_catalog->catalog() : nullptr; };
+        h.changed = [this] {
+            if (m_health) m_health->shown();   // due days
+            queue_sidebar();
+            refresh_info();
+        };
+        m_prefs_window = std::make_unique<PreferencesWindow>(*this, std::move(h));
+    } else {
+        m_prefs_window->reload();
+    }
+    m_prefs_window->present();
+}
+
 void Shell::on_about() {  // handler
     if (!m_about) m_about = std::make_unique<AboutWindow>(*this);
     m_about->present();
@@ -289,7 +307,7 @@ bool Shell::on_close_request_shell() {  // handler
     if (!m_runner.running()) {
         // Open containers lock on the way out (M5). One that will not -- a
         // file in it still open -- is Scott's call: keep working, or leave it.
-        if (m_containers && !m_leave_open) {
+        if (m_containers && !m_leave_open && prefs::load().lock_on_quit) {   // s014: Preferences -> Containers
             const auto stuck = m_containers->lock_all("quit");
             if (!stuck.empty()) {
                 auto dlg = Gtk::AlertDialog::create("A container could not be locked");

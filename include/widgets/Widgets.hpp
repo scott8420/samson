@@ -66,10 +66,12 @@ private:
 using Tool = Named<ToolButton>;
 
 // A status dot (green on, grey off, amber warn) -- the sidebar and cards.
-enum class Dot { None, On, Off, Warn };
+enum class Dot { None, On, Off, Warn, Bad };   // s014: Bad (red) for a real problem
 Gtk::Widget* make_dot(Dot d);   // managed; nullptr for None
 // s013 CP3: a card's icon tile -- accent when `on`, grey when not.
-Gtk::Widget* make_tile(const std::string& icon, bool on, int size = 40);
+// s014: `kind` (container key file folder archive) -> its colour from
+// Preferences -> Appearance -> Icon colours (the accent when not set).
+Gtk::Widget* make_tile(const std::string& icon, bool on, int size = 40, const std::string& kind = "");
 
 // A status line. "success" is the label's ordinary colour with a green
 // check in front (Scott, s006: green text was too dark to read); the other

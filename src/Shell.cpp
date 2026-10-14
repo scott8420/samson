@@ -5,6 +5,7 @@
 #include "ContainersPage.hpp"
 #include <gio/gio.h>
 #include "AboutWindow.hpp"
+#include "PreferencesWindow.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"

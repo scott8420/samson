@@ -1,4 +1,5 @@
 #include "CatalogPage.hpp"
+#include "prefs/Settings.hpp"
 #include "Log.hpp"
 #include "archive/Archive.hpp"
 #include "vault/Error.hpp"
@@ -106,7 +107,10 @@ void CatalogPage::build() {
     m_state.set_wrap(true);
     m_state.set_hexpand(true);
     m_length.set_model(Gtk::StringList::create({"for a day", "for a week", "for a month"}));
-    m_length.set_selected(1);
+    {   // s014: the default length from Preferences -> Catalog & Health
+        const std::string l = prefs::load().lease;
+        m_length.set_selected(l == "day" ? 0 : l == "month" ? 2 : 1);
+    }
     m_length.set_tooltip_text("How long the catalog stays open without the YubiKey (kept in GNOME Keyring, across restarts)");
     m_unlock.set_label("Unlock…");
     m_unlock.add_css_class("suggested-action");

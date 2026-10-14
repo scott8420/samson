@@ -1,5 +1,6 @@
 #include "catalog/Record.hpp"
 #include "hot/Hot.hpp"
+#include "prefs/Settings.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
 #include "archive/Archive.hpp"
@@ -14,9 +15,8 @@ Paths paths_at(const fs::path& root) {
 }
 
 Paths default_paths() {
-    if (const char* d = std::getenv("SAMSON_HOT_DIR"); d && *d) return paths_at(d);
-    const char* home = std::getenv("HOME");
-    return paths_at(fs::path(home && *home ? home : ".") / "Samson");
+    // s014: SAMSON_HOT_DIR (tests) > Preferences -> Paths > ~/Samson.
+    return paths_at(prefs::samson_dir());
 }
 
 void ensure(const Paths& p) {

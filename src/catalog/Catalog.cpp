@@ -2,6 +2,7 @@
 // "Catalog". Plaintext of the db exists only in this process's memory:
 // sqlite3_deserialize in, sqlite3_serialize out, both buffers cleansed.
 #include "catalog/Catalog.hpp"
+#include "prefs/Settings.hpp"
 
 #include "vault/Crypto.hpp"
 #include "vault/Error.hpp"
@@ -130,12 +131,7 @@ std::vector<v::Recipient> with_catalog(const KeyFile& k, std::vector<v::Recipien
 
 // ── paths, entry json ───────────────────────────────────────────────────────
 Paths default_paths() {
-    if (const char* d = std::getenv("SAMSON_CATALOG_DIR"); d && *d) return {d};
-    fs::path base;
-    if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x) base = x;
-    else if (const char* h = std::getenv("HOME"); h && *h) base = fs::path(h) / ".local" / "share";
-    else base = "/tmp";
-    return {base / "samson" / "catalog"};
+    return {prefs::catalog_dir()};   // s014: SAMSON_CATALOG_DIR (tests) > Preferences -> Paths > the default
 }
 
 std::string now_iso() { return iso(std::time(nullptr)); }
@@ -654,6 +650,34 @@ std::size_t Catalog::refresh() {
     load_db();
     const std::size_t n = merge_inbox();
     m_merged += n;
+    return n;
+}
+
+std::size_t Catalog::relocate(const fs::path& from, const fs::path& to) {
+    DirLock lock(m_p.dir);
+    if (m_db) { sqlite3_close(m_db); m_db = nullptr; }
+    load_db();
+    m_merged += merge_inbox();
+    const std::string a = from.lexically_normal().string(), b = to.lexically_normal().string();
+    if (a.empty() || a == "/" || a == b) return 0;
+    std::size_t n = 0;
+    exec(m_db, "BEGIN");
+    try {
+        for (const char* q : {"UPDATE items SET sealed = ?2 || substr(sealed, length(?1) + 1) WHERE sealed = ?1 OR substr(sealed, 1, length(?1) + 1) = ?1 || '/'",
+                              "UPDATE items SET kept   = ?2 || substr(kept,   length(?1) + 1) WHERE kept   = ?1 OR substr(kept,   1, length(?1) + 1) = ?1 || '/'",
+                              "UPDATE items SET source = ?2 || substr(source, length(?1) + 1) WHERE source = ?1 OR substr(source, 1, length(?1) + 1) = ?1 || '/'",
+                              "UPDATE checks SET sealed = ?2 || substr(sealed, length(?1) + 1) WHERE sealed = ?1 OR substr(sealed, 1, length(?1) + 1) = ?1 || '/'"}) {
+            Stmt st(m_db, q);
+            st.text(1, a).text(2, b);
+            st.run();
+            n += static_cast<std::size_t>(sqlite3_changes(m_db));
+        }
+        exec(m_db, "COMMIT");
+    } catch (...) {
+        exec(m_db, "ROLLBACK");
+        throw;
+    }
+    if (n) save();
     return n;
 }
 

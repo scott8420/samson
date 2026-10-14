@@ -352,6 +352,7 @@ Glib::RefPtr<Gio::Menu> Shell::build_menu() {  // zone: hamburger model
     menu->append_section(keys);
 
     auto app = Gio::Menu::create();
+    app->append("Preferences", "win.preferences");
     app->append("Keyboard Shortcuts", "win.shortcuts");
     app->append("Dump Widget Registry", "win.dump-registry");
     app->append("About Samson", "win.about");

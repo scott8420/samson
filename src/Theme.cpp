@@ -1,4 +1,5 @@
 #include "Theme.hpp"
+#include "prefs/Settings.hpp"
 #include "Log.hpp"
 
 #include <gdkmm/display.h>
@@ -18,12 +19,27 @@ std::string g_accent = "#3584e4";   // GNOME blue, when the desktop says nothing
 
 // Neutrals are alpha(currentColor, ...) so one sheet reads on light and dark.
 std::string sheet() {
-    const std::string a = g_accent;
+    // s014: Preferences -> Appearance. The accent: GNOME's unless one is picked.
+    const auto P = prefs::load();
+    const std::string a = P.accent.empty() ? g_accent : P.accent;
+    const auto tile_of = [&](const char* kind) {
+        auto it = P.tiles.find(kind);
+        return it == P.tiles.end() ? a : it->second;
+    };
+    std::string kinds;
+    for (const auto& [kind, label] : prefs::tile_kinds()) {
+        (void)label;
+        if (std::string(kind) == "sidebar") continue;
+        const std::string c = tile_of(kind.c_str());
+        kinds += ".tile.kind-" + kind + " { background-image: linear-gradient(145deg, shade(" + c + ", 1.25), shade(" + c + ", 0.8)); }";
+    }
+    const std::string side = tile_of("sidebar");
+    const bool compact = P.cards == "compact";
     return
         // Colour with meaning (s005). Green text was too dark on dark (Scott,
         // s006): success lines use a green check, not green words.
         ".success { color: #26a269; }"
-        ".error   { color: #e01b24; }"
+        ".error   { color: " + P.dot_bad + "; }"
         ".warning { color: #c64600; }"
         ".card    { border-radius: 12px; border: 1px solid alpha(currentColor, 0.13);"
         "           background-color: alpha(currentColor, 0.035); }"
@@ -50,7 +66,7 @@ std::string sheet() {
         ".source-list row:selected { background-color: " + a + "; color: white; }"
         ".source-list row:selected .side-icon { color: white; }"
         ".source-list row:selected .dot.on, .source-list row:selected .dot.off { background-color: white; }"
-        ".source-list .side-icon { color: " + a + "; }"
+        ".source-list .side-icon { color: " + side + "; }"
         ".source-list .group-title { font-size: 0.78em; font-weight: bold; opacity: 0.55; }"
         ".source-list row.group { margin-top: 10px; min-height: 22px; }"
         ".source-list row.group:selected .group-title { opacity: 1; }"
@@ -79,14 +95,24 @@ std::string sheet() {
         "        background-image: linear-gradient(145deg, shade(" + a + ", 1.25), shade(" + a + ", 0.8)); }"
         ".tile.off { background-image: linear-gradient(145deg, #8a8a8f, #5c5c61); }"
         ".card-title { font-weight: bold; }"
+        ".prefs-path { font-family: monospace; font-size: 0.92em; }"
+        ".prefs-group { padding: 0; }"
+        + kinds +
+        ".tile.off { background-image: linear-gradient(145deg, #8a8a8f, #5c5c61); }"
+        // Cards: roomy or compact (Preferences -> Appearance).
+        + std::string(compact ? "flowbox.cards .card-body { margin: 8px; }"
+                                "flowbox.cards .tile { min-width: 34px; min-height: 34px; border-radius: 9px; }"
+                                "flowbox.cards > flowboxchild { border-radius: 11px; }"
+                              : "flowbox.cards .card-body { margin: 14px; }") +
         "levelbar.usage block.filled { background-color: " + a + "; }"
         "levelbar.usage trough { min-height: 5px; }"
 
         // Status dots.
         ".dot { min-width: 8px; min-height: 8px; border-radius: 4px; }"
-        ".dot.on   { background-color: #33d17a; }"
+        ".dot.on   { background-color: " + P.dot_on + "; }"
         ".dot.off  { background-color: alpha(currentColor, 0.30); }"
-        ".dot.warn { background-color: #f6d32d; }"
+        ".dot.warn { background-color: " + P.dot_warn + "; }"
+        ".dot.bad  { background-color: " + P.dot_bad + "; }"
 
         // The panels and their edge handles (as Folio's dividers: drag to
         // size; drag shut; a hidden panel pulls out from the window's edge).
@@ -133,6 +159,9 @@ void set_accent(double r, double g, double b) {
     if (auto lg = log::get(log::Area::App)) lg->info("appearance: accent {}", g_accent);
     load();
 }
+
+void reload() { load(); }
+std::string desktop_accent() { return g_accent; }
 
 void clear_accent() {
     g_accent = "#3584e4";

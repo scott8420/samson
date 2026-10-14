@@ -28,6 +28,8 @@
 //   samson-cli catalog lock              (ends the lease)
 //   samson-cli catalog search WORD... | list | peek ID|NAME   (under the lease; --yubikey / --recovery
 //                                         reads once without leasing)
+//   samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised
+//                                        (s014, M10: removing originals; the second home)
 //   samson-cli catalog scan DIR...       (older sealed files: name, size, date, where -- no key)
 //   samson-cli hot status                (M6: the hot folder -- folders, files waiting, samsond running?)
 //   samson-cli hot seal PATH...          (M6: right-click Seal -- like the hot folder: the seal into
@@ -40,6 +42,8 @@
 #include "catalog/Catalog.hpp"
 #include "catalog/Health.hpp"
 #include "catalog/Record.hpp"
+#include "originals/Originals.hpp"
+#include "prefs/Settings.hpp"
 #include "container/Container.hpp"
 #include "hot/Hot.hpp"
 #include "vault/Crypto.hpp"
@@ -1088,6 +1092,126 @@ int catalog_scan(Ctx& c, const Args& a) {
     return bad ? 1 : 0;
 }
 
+// ── originals (M10, s014) ───────────────────────────────────────────────────
+namespace org = samson::originals;
+
+std::vector<cat::Entry> originals_items(Ctx& c, const Args& a, std::map<std::string, cat::Check>& deep) {
+    const auto p = cat::default_paths();
+    const auto k = cat::load_key(p);
+    const v::Identity* reader = catalog_reader(c, a, k);
+    auto db = cat::Catalog::open(p, *reader, c.ring.recipients());
+    deep = db.last_checks(true);
+    return org::items_for(db);
+}
+
+int originals_home(const Args& a) {
+    if (a.flag("--clear")) { org::clear_second_home(); std::cout << "second home cleared\n"; return 0; }
+    if (a.pos.size() > 2) {
+        org::set_second_home(fs::absolute(a.pos[2]));
+        std::cout << "second home     " << org::second_home()->string() << "\n"
+                  << "next            samson-cli originals mirror\n";
+        return 0;
+    }
+    const auto h = org::second_home();
+    if (!h) { std::cout << "second home     none -- samson-cli originals home DIR (another drive, a backup folder)\n"; return 0; }
+    std::error_code ec;
+    std::cout << "second home     " << h->string() << (fs::is_directory(*h, ec) ? "" : "   (NOT THERE -- drive unplugged?)") << "\n";
+    return 0;
+}
+
+int originals_mirror(const Args& a) {
+    const auto h = org::second_home();
+    if (!h) throw std::runtime_error("no second home yet -- samson-cli originals home DIR");
+    const auto r = org::mirror(*h, a.flag("--verify"));
+    for (const auto& p : r.problems) std::cout << "PROBLEM " << p << "\n";
+    std::cout << "copied " << r.copied << " (" << human(r.bytes) << "), " << r.same << " already there"
+              << (a.flag("--verify") ? " (read through)" : "");
+    if (r.repaired) std::cout << ", " << r.repaired << " copied again (the copy differed)";
+    std::cout << "\n";
+    if (r.only_there) std::cout << "note    " << r.only_there << " file(s) only in the second home (kept; nothing is deleted there)\n";
+    return r.problems.empty() ? 0 : 1;
+}
+
+int originals_review(Ctx& c, const Args& a) {
+    std::map<std::string, cat::Check> deep;
+    const auto items = originals_items(c, a, deep);
+    const auto home = org::second_home();
+    const auto rs = org::review(items, deep, home);
+    std::size_t ready = 0, waiting = 0;
+    std::uint64_t bytes = 0;
+    for (const auto& r : rs) {
+        if (r.verdict == org::Verdict::Gone) continue;
+        const bool ok = r.verdict == org::Verdict::Ready;
+        (ok ? ready : waiting)++;
+        if (ok) bytes += r.bytes;
+        std::cout << (ok ? "ready   " : "wait    ") << r.item.name << "  -- " << org::words(r.verdict)
+                  << (r.why.empty() ? "" : " (" + r.why + ")") << "\n";
+    }
+    std::cout << ready << " ready (" << human(bytes) << "), " << waiting << " waiting"
+              << (home ? "" : "   -- no second home: samson-cli originals home DIR") << "\n";
+    if (ready) std::cout << "next    samson-cli originals clean --yes   (to the Trash -- Files can put them back)\n";
+    return 0;
+}
+
+int originals_clean(Ctx& c, const Args& a) {
+    if (!a.flag("--yes")) {
+        std::cout << "(a look only -- add --yes to move the ready ones to the Trash)\n";
+        return originals_review(c, a);
+    }
+    std::map<std::string, cat::Check> deep;
+    const auto items = originals_items(c, a, deep);
+    const auto r = org::clean(items, deep, org::second_home());
+    for (const auto& p : r.problems) std::cout << "kept    " << p << "\n";
+    std::cout << r.trashed << " original(s) to the Trash (" << human(r.bytes) << "), " << r.refused << " kept\n";
+    return 0;
+}
+
+int originals_revised(Ctx& c, const Args& a) {
+    std::map<std::string, cat::Check> deep;
+    const auto items = originals_items(c, a, deep);
+    const auto rv = org::revised(items);
+    for (const auto& r : rv)
+        std::cout << "changed " << r.where.string() << "\n        " << r.what << "   (sealed " << when(r.item.sealed_at)
+                  << " as " << fs::path(r.item.sealed).filename().string() << ")\n";
+    std::cout << rv.size() << " changed since sealed";
+    if (!rv.empty()) std::cout << " -- seal again: samson-cli hot seal PATH (the new seal beside the old one)";
+    std::cout << "\n";
+    return 0;
+}
+
+// ── settings (s014, M10 CP2) ────────────────────────────────────────────────
+// `settings` prints every one; `settings get KEY` one value (the right-click
+// scripts ask this way); `settings path` the file.
+int settings_cmd(const Args& a) {
+    namespace pf = samson::prefs;
+    const auto s = pf::load();
+    const std::map<std::string, std::string> v = {
+        {"samson_dir", pf::samson_dir().string()},   {"catalog_dir", pf::catalog_dir().string()},
+        {"containers_dir", pf::containers_dir().string()}, {"outbox_dir", pf::outbox_dir().string()},
+        {"second_home", s.second_home},
+        {"prove_window_seals", s.prove_window_seals ? "true" : "false"},
+        {"settle_seconds", std::to_string(s.settle_seconds)},
+        {"notify", s.notify ? "true" : "false"},       {"notify_names", s.notify_names ? "true" : "false"},
+        {"lock_on_quit", s.lock_on_quit ? "true" : "false"},
+        {"lock_on_screen_lock", s.lock_on_screen_lock ? "true" : "false"},
+        {"lease", s.lease},                            {"due_days", std::to_string(s.due_days)},
+        {"auto_trash", s.auto_trash ? "true" : "false"}, {"empty_trash_days", std::to_string(s.empty_trash_days)},
+        {"mirror_after_seal", s.mirror_after_seal ? "true" : "false"},
+        {"style", s.style}, {"accent", s.accent}, {"cards", s.cards}};
+    const std::string sub = a.pos.size() > 1 ? a.pos[1] : "";
+    if (sub == "path") { std::cout << pf::file().string() << "\n"; return 0; }
+    if (sub == "get") {
+        if (a.pos.size() < 3) throw std::runtime_error("settings get KEY");
+        auto it = v.find(a.pos[2]);
+        if (it == v.end()) throw std::runtime_error("no setting called " + a.pos[2]);
+        std::cout << it->second << "\n";
+        return 0;
+    }
+    if (!sub.empty()) return 2;
+    for (const auto& [k, val] : v) std::cout << k << std::string(k.size() < 20 ? 20 - k.size() : 1, ' ') << val << "\n";
+    return 0;
+}
+
 int usage() {
     std::cerr <<
         "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery] | yubikeys | setup --serial N --label L [--test-slot]\n"
@@ -1101,6 +1225,8 @@ int usage() {
         "samson-cli hot status | seal PATH...\n"
         "samson-cli catalog status | unlock [--for day|week|month] | lock | search WORD... | list | peek ID|NAME | scan DIR...\n"
         "samson-cli catalog check [--deep] [WORD...]   (s013: Health -- no key; --deep reads through with a YubiKey)\n"
+        "samson-cli settings [get KEY | path]   (s014: Preferences, as the window saved them)\n"
+        "samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised   (s014, M10)\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -1157,6 +1283,16 @@ int main(int argc, char** argv) {
             if (sub == "peek") return catalog_peek(c, a);
             if (sub == "check") return catalog_check(c, a);
             if (sub == "scan") return catalog_scan(c, a);
+            return usage();
+        }
+        if (cmd == "settings") { const int r = settings_cmd(a); return r == 2 ? usage() : r; }
+        if (cmd == "originals") {
+            const std::string sub = a.pos.size() > 1 ? a.pos[1] : "review";
+            if (sub == "review") return originals_review(c, a);
+            if (sub == "home") return originals_home(a);
+            if (sub == "mirror") return originals_mirror(a);
+            if (sub == "clean") return originals_clean(c, a);
+            if (sub == "revised") return originals_revised(c, a);
             return usage();
         }
         if (cmd == "container") {

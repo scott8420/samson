@@ -1,4 +1,5 @@
 #include "ArchivePage.hpp"
+#include "prefs/Settings.hpp"
 #include "catalog/Record.hpp"
 #include "Log.hpp"
 #include "vault/Error.hpp"
@@ -310,7 +311,7 @@ void ArchivePage::build() {
 // ── handlers ────────────────────────────────────────────────────────────────
 void ArchivePage::on_new_profile() {
     const std::string n = m_new_name.get_text();
-    if (!pv::create(m_journal, m_profiles, n, home() / "Samson" / "outbox")) return;
+    if (!pv::create(m_journal, m_profiles, n, prefs::outbox_dir())) return;   // s014: Preferences -> Paths
     m_new_pop.popdown();
     m_current = n;
     status("Profile “" + n + "” made. Add the folders it should gather.", "dim-label");

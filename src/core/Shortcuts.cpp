@@ -125,6 +125,7 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         // ── General ───────────────────────────────────────────────────────────
         {"General", "win.lock", {"<Ctrl>l"}, "", "Lock -- forget the unlocked key"},
         {"General", "win.shortcuts", {"<Ctrl>question", "<Ctrl>slash"}, "", "Keyboard shortcuts (this window)"},
+        {"General", "win.preferences", {"<Ctrl>comma"}, "", "Preferences"},
         {"General", "win.about", {"F1"}, "", "About Samson"},
         {"General", "win.quit", {"<Ctrl>q"}, "", "Quit"},
 

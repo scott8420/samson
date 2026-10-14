@@ -7,7 +7,7 @@
 # A taken name gets " (2)" -- nothing is overwritten. A notification says
 # where everything went.
 cli="@BIN@/samson-cli"
-root="${SAMSON_HOT_DIR:-$HOME/Samson}"
+pref() { "$cli" settings get "$1" 2>/dev/null; }   # s014: Preferences -> Sealing
 
 note() {   # summary, body   (the last number is how long it shows, in ms)
     if [[ -n ${SAMSON_NOTIFY_LOG:-} ]]; then echo "$1 | $2" >> "$SAMSON_NOTIFY_LOG"; return; fi
@@ -41,9 +41,15 @@ good=$(grep -c '^sealed ' <<< "$out")
 badn=$(grep -c '^FAILED ' <<< "$out")
 names=$(grep '^sealed ' <<< "$out" | sed -e 's/^sealed  //' -e 's/  (checked)$//' -e 's|.*/||' | head -n 5)
 if [[ $badn -eq 0 && $good -gt 0 ]]; then
-    note "Sealed $good item$([[ $good -eq 1 ]] || echo s)" "In Samson/sealed:
+    if [[ $(pref notify) != false ]]; then
+        if [[ $(pref notify_names) == false ]]; then
+            note "Sealed $good item$([[ $good -eq 1 ]] || echo s)" "In Samson/sealed; the originals moved to Samson/seal-done."
+        else
+            note "Sealed $good item$([[ $good -eq 1 ]] || echo s)" "In Samson/sealed:
 $names
 Originals moved to Samson/seal-done."
+        fi
+    fi
 elif [[ $good -eq 0 && $badn -eq 0 ]]; then
     note "Could not seal" "$(tail -n 3 <<< "$out")"
 else

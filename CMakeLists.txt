@@ -47,6 +47,14 @@ target_link_libraries(samson_core PUBLIC samson_archive samson_container samson_
 # of the pump, no consumer inherits the include (CANON: surprise-free build).
 target_include_directories(samson_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
+# ── samson_prefs (s014, M10 CP2) -- the one settings file ──────────────────────
+# GTK-free, OpenSSL-free: ~/.config/samson/settings.json, read by the window,
+# samsond, samson-cli (and so the right-click scripts and the GNOME tile).
+add_library(samson_prefs STATIC src/prefs/Settings.cpp)
+target_include_directories(samson_prefs PUBLIC include)
+target_include_directories(samson_prefs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_compile_options(samson_prefs PRIVATE -Wall -Wextra)
+
 # ── samson_vault -- the crypto library (M1) ────────────────────────────────────
 # GTK-free AND spdlog-free: OpenSSL 3 is its only dependency, so the CLI and the
 # daemon can link it without dragging GTK in. docs/FORMAT.md is its spec.
@@ -129,7 +137,7 @@ target_include_directories(samson_container_selftest PRIVATE ${CRYPTSETUP_INCLUD
 # is the systemd --user service; gio only for the desktop notification.
 add_library(samson_hot STATIC src/hot/Hot.cpp)
 target_include_directories(samson_hot PUBLIC include)
-target_link_libraries(samson_hot PUBLIC samson_archive samson_catalog)
+target_link_libraries(samson_hot PUBLIC samson_archive samson_catalog samson_prefs)
 target_compile_options(samson_hot PRIVATE -Wall -Wextra)
 
 # ── samson_catalog (M8, s012) -- what was sealed, where, and what is inside ────
@@ -147,11 +155,22 @@ add_library(samson_catalog STATIC
 target_include_directories(samson_catalog PUBLIC include)
 target_include_directories(samson_catalog PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
     ${SQLITE_INCLUDE_DIRS} ${LIBSECRET_INCLUDE_DIRS})
-target_link_libraries(samson_catalog PUBLIC samson_archive ${SQLITE_LINK_LIBRARIES} ${LIBSECRET_LINK_LIBRARIES})
+target_link_libraries(samson_catalog PUBLIC samson_archive samson_prefs ${SQLITE_LINK_LIBRARIES} ${LIBSECRET_LINK_LIBRARIES})
 target_compile_options(samson_catalog PRIVATE -Wall -Wextra)
 
 add_executable(samson_catalog_selftest tests/catalog_selftest.cpp)
 target_link_libraries(samson_catalog_selftest PRIVATE samson_catalog)
+
+# ── samson_originals (M10, s014) -- removing originals, the second home ─────────
+# GTK-free; gio for the Trash only (g_file_trash -- never a delete).
+add_library(samson_originals STATIC src/originals/Originals.cpp)
+target_include_directories(samson_originals PUBLIC include)
+target_include_directories(samson_originals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party ${GIO_INCLUDE_DIRS})
+target_link_libraries(samson_originals PUBLIC samson_hot samson_catalog ${GIO_LINK_LIBRARIES})
+target_compile_options(samson_originals PRIVATE -Wall -Wextra)
+
+add_executable(samson_originals_selftest tests/originals_selftest.cpp)
+target_link_libraries(samson_originals_selftest PRIVATE samson_originals)
 
 # s011 (M7): daemon/Bus.cpp -- the GNOME tile's D-Bus face (status, Lock).
 add_executable(samsond daemon/samsond.cpp daemon/Bus.cpp)
@@ -161,7 +180,7 @@ target_compile_options(samsond PRIVATE -Wall -Wextra)
 
 # samson-cli -- every feature without the GUI; the recovery path of last resort.
 add_executable(samson-cli cli/main.cpp)
-target_link_libraries(samson-cli PRIVATE samson_archive samson_container samson_hot samson_catalog)
+target_link_libraries(samson-cli PRIVATE samson_archive samson_container samson_hot samson_catalog samson_originals)
 target_compile_options(samson-cli PRIVATE -Wall -Wextra)
 
 # One-shot vector writer (refuses if vectors exist). Not part of the app.
@@ -231,6 +250,8 @@ add_executable(samson
     src/Shell_frame.cpp
     src/AboutWindow.cpp
     src/ShortcutsDialog.cpp
+    # s014 (M10 CP2): Preferences -- paths, sealing, containers, catalog, look.
+    src/PreferencesWindow.cpp
     src/SecretDialog.cpp
     # s008: the Keys page in the window -- paper key, help.
     src/PaperKeyDialog.cpp
@@ -242,6 +263,6 @@ add_executable(samson
     src/Log.cpp
 )
 target_include_directories(samson PRIVATE include ${GTKMM_INCLUDE_DIRS})
-target_link_libraries(samson     PRIVATE ${GTKMM_LIBRARIES} samson_core samson_hot spdlog::spdlog)
+target_link_libraries(samson     PRIVATE ${GTKMM_LIBRARIES} samson_core samson_hot samson_originals spdlog::spdlog)
 target_link_directories(samson   PRIVATE ${GTKMM_LIBRARY_DIRS})
 target_compile_options(samson    PRIVATE ${GTKMM_CFLAGS_OTHER})

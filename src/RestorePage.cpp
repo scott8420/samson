@@ -441,7 +441,7 @@ void RestorePage::repaint() {
     m_painting = true;
     while (auto* c = m_list.get_first_child()) m_list.remove(*c);
     for (const auto& s : m_sets) {
-        auto* icon = widgets::make_tile("package-x-generic-symbolic", s.problem.empty(), 46);
+        auto* icon = widgets::make_tile("package-x-generic-symbolic", s.problem.empty(), 46, "archive");
         auto card = widgets::make_card(s.dir.string(), icon, "<b>" + Glib::Markup::escape_text(s.name) + "</b>",
                                        s.problem.empty()
                                            ? tilde(s.dir.parent_path()) + " · " + human(s.total_size) + " in " +

@@ -319,7 +319,7 @@ void Shell::repaint_keys() {  // helper: the Keys page
         for (const auto& t : toks) plugged = plugged || t.serial == e.serial;
         const bool piv_key = e.kind == v::KeyKind::Piv;
         // s013 CP3 / s014 grid: the tile lit while the YubiKey is plugged in (the paper key: always).
-        auto* icon = widgets::make_tile(piv_key ? "auth-smartcard-symbolic" : "document-edit-symbolic", !piv_key || plugged, 46);
+        auto* icon = widgets::make_tile(piv_key ? "auth-smartcard-symbolic" : "document-edit-symbolic", !piv_key || plugged, 46, "key");
         auto card = widgets::make_card("keys.card." + e.key.fingerprint_hex(), icon,
                                        "<b>" + Glib::Markup::escape_text(piv_key ? "YubiKey " + e.label : e.label + " (recovery)") + "</b>",
                                        piv_key && !e.serial.empty() ? "serial " + e.serial : "paper -- keep it in the safe");

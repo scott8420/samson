@@ -1,4 +1,5 @@
 #include "core/Runner.hpp"
+#include "prefs/Settings.hpp"
 #include "catalog/Record.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
@@ -84,7 +85,10 @@ void Runner::work(std::vector<Job> jobs, std::vector<vault::Recipient> rs, const
                 fs::path out = j.path;
                 out += ".smsn";
                 if (fs::exists(out)) throw vault::Error(vault::Errc::Io, "already sealed: " + out.filename().string() + " exists");
-                const auto info = vault::seal_file(j.path, out, rs);
+                // s014: Preferences -> Sealing "Check each seal" (default on) --
+                // read back and compared, as the hot folder and the CLI do.
+                const auto info = prefs::load().prove_window_seals ? vault::seal_file_proved(j.path, out, rs)
+                                                                   : vault::seal_file(j.path, out, rs);
                 ++sealed;
                 // s012 (M8): the catalog entry -- quiet, the seal stands either way.
                 catalog::note(catalog::file_entry(j.path, out, info, "window"), rs);

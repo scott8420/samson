@@ -29,7 +29,7 @@ Check deep(const Entry& e, const vault::Identity& id, const std::function<void(s
            const std::atomic<bool>* stop = nullptr);
 
 enum class State { Fine, Due, Problem };
-State state(const std::optional<Check>& last, std::time_t now);
+State state(const std::optional<Check>& last, std::time_t now, int due_days = kStaleDays);   // s014: Preferences
 std::time_t parse_iso(const std::string& iso);   // "YYYY-MM-DDTHH:MM:SSZ" -> unix; 0 if not that
 
 }  // namespace samson::catalog::health

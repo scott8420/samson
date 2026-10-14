@@ -1,4 +1,5 @@
 #include "HealthPage.hpp"
+#include "prefs/Settings.hpp"
 #include "Log.hpp"
 #include "vault/Error.hpp"
 
@@ -117,7 +118,7 @@ void HealthPage::build() {  // zone
                      "paper key (an archive: every part, size and checksum). <b>Deep Check</b> asks for the YubiKey once "
                      "and reads everything through -- every chunk must be authentic, and a file must match the "
                      "fingerprint taken when it was sealed. Nothing is written anywhere. Not checked for "
-                     + std::to_string(hl::kStaleDays) + " days = due.</small>");
+                     + std::to_string(prefs::load().due_days) + " days = due.</small>");
     help->set_wrap(true);
     help->set_xalign(0.0f);
     help->add_css_class("dim-label");
@@ -160,12 +161,13 @@ void HealthPage::shown() {  // helper
             const auto last = c->last_checks();
             const auto deep = c->last_checks(true);
             const std::time_t now = std::time(nullptr);
+            const int due_days = prefs::load().due_days;   // Preferences -> Catalog & Health
             for (auto& e : c->items()) {
                 Row r;
                 r.item = std::move(e);
                 if (auto it = last.find(r.item.sealed); it != last.end()) r.last = it->second;
                 if (auto it = deep.find(r.item.sealed); it != deep.end()) r.deep = it->second;
-                r.st = hl::state(r.last, now);
+                r.st = hl::state(r.last, now, due_days);
                 m_rows.push_back(std::move(r));
             }
         } catch (const std::exception& e) {
@@ -188,9 +190,10 @@ void HealthPage::repaint() {  // helper
     m_painting = true;
     while (auto* c = m_list.get_first_child()) m_list.remove(*c);
     for (const auto& r : m_rows) {
-        auto card = widgets::make_card(r.item.sealed, widgets::make_tile(icon_for(r.item), r.st == hl::State::Fine, 46),
+        auto card = widgets::make_card(r.item.sealed, widgets::make_tile(icon_for(r.item), r.st == hl::State::Fine, 46, r.item.kind),
                                        "<b>" + Glib::Markup::escape_text(r.item.name) + "</b>", tilde(r.item.sealed));
-        const widgets::Dot d = r.st == hl::State::Fine ? widgets::Dot::On : widgets::Dot::Warn;
+        const widgets::Dot d = r.st == hl::State::Fine ? widgets::Dot::On
+                             : r.st == hl::State::Problem ? widgets::Dot::Bad : widgets::Dot::Warn;
         if (!r.last) widgets::card_status(card, d, "Never checked", "dim-label");
         else if (!r.last->ok) widgets::card_status(card, d, r.last->note, "warning")->set_tooltip_text(r.last->note);
         else if (r.st == hl::State::Due) widgets::card_status(card, d, "Due -- last checked " + ago(r.last->at));

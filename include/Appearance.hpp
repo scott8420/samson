@@ -70,5 +70,7 @@ namespace samson::appearance {
 // GTK's default in place. A desktop with no portal, no GNOME schemas and no
 // opinion is a supported configuration, not an error.
 void follow_system();
+// s014: Preferences changed the style or a colour -- apply it now.
+void reapply();
 
 }  // namespace samson::appearance

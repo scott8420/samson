@@ -1,4 +1,6 @@
 #include "Appearance.hpp"
+#include "Theme.hpp"
+#include "prefs/Settings.hpp"
 #include "Log.hpp"
 #include "Theme.hpp"
 
@@ -33,10 +35,24 @@ const char* scheme_name(Scheme s) {
 // alone: the desktop said nothing, and overriding a setting the user may have
 // made elsewhere (GTK_THEME, a settings.ini) on the strength of silence would
 // be this app inventing an opinion it was not given.
+Scheme g_desktop = Scheme::NoPreference;   // what the desktop last said
+int g_gtk_default = -1;                    // GTK's own prefer-dark before Samson touched it
+
 void apply(Scheme s) {
     auto lg = log::get(log::Area::App);
-
+    g_desktop = s;
+    // s014: Preferences -> Appearance -> Style: light / dark win over the desktop.
+    const std::string style = prefs::load().style;
+    if (auto st = Gtk::Settings::get_default(); st && g_gtk_default < 0)
+        g_gtk_default = st->property_gtk_application_prefer_dark_theme().get_value() ? 1 : 0;
+    if (style == "light" || style == "dark") {
+        if (auto st = Gtk::Settings::get_default()) st->property_gtk_application_prefer_dark_theme() = style == "dark";
+        if (lg) lg->info("appearance: Preferences say {}", style);
+        return;
+    }
     if (s == Scheme::NoPreference) {
+        if (auto st = Gtk::Settings::get_default(); st && g_gtk_default >= 0)
+            st->property_gtk_application_prefer_dark_theme() = g_gtk_default == 1;
         if (lg) lg->info("appearance: no preference expressed; leaving GTK's default");
         return;
     }
@@ -274,6 +290,8 @@ void try_gsettings() {
 }
 
 }  // namespace
+
+void reapply() { apply(g_desktop); theme::reload(); }
 
 void follow_system() {
     if (!try_portal()) try_gsettings();

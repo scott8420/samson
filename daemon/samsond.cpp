@@ -12,7 +12,7 @@
 //
 // s011 (M7): it also answers the GNOME tile on the session bus -- status
 // (keys, the hot folder, containers) and Lock / Lock All. See Bus.hpp.
-//   --settle MS             how long a file must stay unchanged (default 3000)
+//   --settle MS             how long a file must stay unchanged (default: Preferences, 3 s)
 //   --keyring PATH          default ~/.config/samson/keyring.json
 //
 // Logs (stderr -> the journal) carry counts only -- no file names, no
@@ -22,6 +22,7 @@
 
 #include "Bus.hpp"
 #include "hot/Hot.hpp"
+#include "prefs/Settings.hpp"
 #include "vault/Error.hpp"
 #include "vault/Keyring.hpp"
 #include "vault/Seal.hpp"
@@ -44,6 +45,7 @@
 namespace fs = std::filesystem;
 namespace v = samson::vault;
 namespace hot = samson::hot;
+namespace prefs = samson::prefs;
 
 namespace {
 
@@ -131,6 +133,7 @@ struct Daemon {
     hot::Paths paths;
     fs::path keyring;
     std::chrono::milliseconds settle{3000};
+    bool settle_fixed = false;   // --settle given: Preferences do not change it
     hot::Watcher watcher;
     bool blocked = false;     // keys not ready: told once, files wait
     int failures = 0;
@@ -154,6 +157,10 @@ struct Daemon {
     }
 
     void batch() {
+        // s014: Preferences, read each round -- a change needs no restart
+        // (the Samson folder itself does: the window restarts samsond).
+        const auto st = prefs::load();
+        if (!settle_fixed) settle = std::chrono::seconds(st.settle_seconds);
         const auto ready = watcher.ready(settle);
         if (auto already = watcher.take_already_sealed(); !already.empty()) {
             notify("Already sealed -- left in the hot folder",
@@ -200,9 +207,10 @@ struct Daemon {
             }
         }
         if (!done.empty()) {
-            notify("Sealed " + hot::items_word(nfiles, nfolders),
-                   "In Samson/sealed:\n" + names(done, paths.sealed) +
-                   "\nOriginals moved to Samson/seal-done.");
+            if (st.notify)   // Preferences -> Sealing (failures and waits always say so)
+                notify("Sealed " + hot::items_word(nfiles, nfolders),
+                       st.notify_names ? "In Samson/sealed:\n" + names(done, paths.sealed) + "\nOriginals moved to Samson/seal-done."
+                                       : "In Samson/sealed; the originals moved to Samson/seal-done.");
             log("sealed and proved " + hot::items_word(nfiles, nfolders));
             // The catalog's own messages name no sealed file (only its inbox).
             if (uncataloged) log("catalog: " + std::to_string(uncataloged) + " entr" + (uncataloged == 1 ? "y" : "ies") +
@@ -236,10 +244,11 @@ int main(int argc, char** argv) {
     bool once = false;
     fs::path keyring;
     long settle_ms = 3000;
+    bool settle_given = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--once") once = true;
-        else if (a == "--settle" && i + 1 < argc) settle_ms = std::atol(argv[++i]);
+        else if (a == "--settle" && i + 1 < argc) { settle_ms = std::atol(argv[++i]); settle_given = true; }
         else if (a == "--keyring" && i + 1 < argc) keyring = argv[++i];
         else {
             std::cerr << "usage: samsond [--once] [--settle MS] [--keyring PATH]\n";
@@ -254,11 +263,13 @@ int main(int argc, char** argv) {
 
     if (once) {
         d.settle = std::chrono::milliseconds(0);
+        d.settle_fixed = true;
         d.batch();
         if (d.blocked) return 3;
         return d.failures ? 1 : 0;
     }
     d.settle = std::chrono::milliseconds(settle_ms);
+    d.settle_fixed = settle_given;
 
     samsond::Bus bus(notify);
     d.bus = &bus;

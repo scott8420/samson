@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "prefs/Settings.hpp"
 #include "CatalogPage.hpp"
 #include "HealthPage.hpp"
 #include "ContainersPage.hpp"
@@ -29,6 +30,7 @@ void Shell::bind_actions() {  // bindings
     m_act_undo = add_action("undo", sigc::mem_fun(*this, &Shell::on_undo));
     m_act_redo = add_action("redo", sigc::mem_fun(*this, &Shell::on_redo));
     add_action("about", sigc::mem_fun(*this, &Shell::on_about));
+    add_action("preferences", sigc::mem_fun(*this, &Shell::on_preferences));
     add_action("shortcuts", sigc::mem_fun(*this, &Shell::on_shortcuts));
     add_action("dump-registry", sigc::mem_fun(*this, &Shell::on_dump_registry));
     add_action("quit", [this] { close(); });
@@ -139,7 +141,7 @@ void Shell::watch_screen_lock() {  // bindings
             gboolean active = FALSE;
             if (g_variant_is_of_type(params, G_VARIANT_TYPE("(b)"))) g_variant_get(params, "(b)", &active);
             auto* shell = static_cast<Shell*>(self);
-            if (active && shell->m_containers) {
+            if (active && shell->m_containers && prefs::load().lock_on_screen_lock) {   // s014: Preferences
                 if (auto lg = log::get(log::Area::App)) lg->info("screen locked");
                 shell->m_containers->lock_all("screen locked");
             }

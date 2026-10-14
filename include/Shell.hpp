@@ -51,6 +51,7 @@
 namespace samson {
 
 class AboutWindow;
+class PreferencesWindow;
 class ShortcutsDialog;
 class SecretDialog;
 class ArchivePage;
@@ -114,6 +115,7 @@ private:
     void on_undo();                              // category: handler
     void on_redo();                              // category: handler
     void on_about();                             // category: handler
+    void on_preferences();                       // category: handler (s014: ☰ -> Preferences, Ctrl+,)
     void on_shortcuts();                         // category: handler
     void on_dump_registry();                     // category: handler
 
@@ -256,6 +258,7 @@ private:
                                     m_act_lock, m_act_cancel, m_act_show;
 
     std::unique_ptr<AboutWindow>     m_about;
+    std::unique_ptr<PreferencesWindow> m_prefs_window;
     std::unique_ptr<ShortcutsDialog> m_shortcuts;
     std::unique_ptr<SecretDialog>    m_secret;
     std::unique_ptr<PaperKeyDialog>  m_paper;

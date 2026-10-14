@@ -189,6 +189,44 @@ cp "$w/minutes.bak" "$m"
 expect "the checks merged into the catalog" S catalog list
 ! ls "$catdir"/inbox/*.entry.smsn >/dev/null 2>&1 && ok "inbox empty: checks merged" || bad "inbox not merged"
 
+echo "-- s014 M10: removing originals -- the gate, the second home, the Trash, revised files --"
+expect "originals: a look (the lease, no PIN)" S originals
+has "wait    Receipts  -- no Deep Check since the seal" "Receipts waits: no Deep Check yet"
+! grep -q "minutes.txt" "$w/out" && ok "a CLI seal (original not kept) is not listed" || bad "CLI seal listed"
+expect "clean --yes before the gate holds" S originals clean --yes
+has "0 original(s) to the Trash" "nothing goes"
+[[ -d "$SAMSON_HOT_DIR/seal-done/Receipts" ]] && ok "Receipts still kept" || bad "Receipts still kept"
+expect "deep check Receipts (PIN once)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog check --deep Receipts"
+expect "originals after the deep check" S originals
+has "no second home picked" "next it wants a second home"
+expect_fail "a second home inside ~/Samson: refused" S originals home "$SAMSON_HOT_DIR/backup"
+mkdir -p "$w/drive/Samson"
+expect "originals home DIR" S originals home "$w/drive/Samson"
+has "second home     $w/drive/Samson" "the second home set"
+expect "originals still waits (no copy there)" S originals
+has "no copy in the second home" "no copy yet"
+expect "originals mirror" S originals mirror
+has "copied [1-9]" "sealed/ copied to the second home"
+expect "mirror again" S originals mirror
+has "copied 0 (0 B), 1 already there" "again: nothing to copy"
+expect "originals: ready" S originals
+has "ready   Receipts" "Receipts is ready"
+expect "clean without --yes: a look only" S originals clean
+[[ -d "$SAMSON_HOT_DIR/seal-done/Receipts" ]] && ok "a look moves nothing" || bad "a look moved something"
+expect "clean --yes" S originals clean --yes
+has "1 original(s) to the Trash" "one to the Trash"
+[[ ! -e "$SAMSON_HOT_DIR/seal-done/Receipts" && -f "$XDG_DATA_HOME/Trash/files/Receipts/2026/hardware store.pdf" ]] \
+    && ok "Receipts is in the Trash, whole (Files can put it back)" || bad "Receipts in the Trash"
+ls "$SAMSON_HOT_DIR"/sealed/Receipts*.smsn >/dev/null 2>&1 && ok "the sealed file stays" || bad "the sealed file stays"
+expect "revised: nothing yet" S originals revised
+has "^0 changed since sealed" "nothing changed"
+echo "more words" >> "$w/files/minutes.txt"
+mkdir -p "$w/files/Receipts/2026"; echo r1 > "$w/files/Receipts/2026/hardware store.pdf"; echo r2-new > "$w/files/Receipts/gas.pdf"
+expect "revised: after editing" S originals revised
+has "changed $w/files/minutes.txt" "the edited file is listed"
+has "changed $w/files/Receipts" "the folder back at its From place, changed, is listed"
+expect "originals home --clear" S originals home --clear
+
 echo "-- the hot folder (samsond) records; Lock All ends the lease --"
 "$build/samsond" --keyring "$ring" --settle 300 </dev/null >/dev/null 2>"$w/d.log" & d=$!
 G() { gdbus call --session -d io.github.example.Samson.Daemon -o /io/github/example/Samson/Daemon "$@" 2>&1; }

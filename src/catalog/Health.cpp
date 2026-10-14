@@ -146,12 +146,12 @@ std::time_t parse_iso(const std::string& iso) {
     return timegm(&tm);
 }
 
-State state(const std::optional<Check>& last, std::time_t now) {
+State state(const std::optional<Check>& last, std::time_t now, int due_days) {
     if (!last) return State::Due;
     if (!last->ok) return State::Problem;
     const std::time_t at = parse_iso(last->at);
     // A check "from the future" (a wrong clock) is not trusted to last.
-    if (!at || at > now + 86400 || now - at > static_cast<std::time_t>(kStaleDays) * 86400) return State::Due;
+    if (!at || at > now + 86400 || now - at > static_cast<std::time_t>(due_days) * 86400) return State::Due;
     return State::Fine;
 }
 

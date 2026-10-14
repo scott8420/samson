@@ -35,10 +35,11 @@ void ToolButton::set_tool(const std::string& icon, const std::string& label, con
 void ToolButton::set_label(const Glib::ustring& label) { m_text.set_text(label); }
 void ToolButton::set_icon_name(const Glib::ustring& icon) { m_image.set_from_icon_name(icon); }
 
-Gtk::Widget* make_tile(const std::string& icon, bool on, int size) {
+Gtk::Widget* make_tile(const std::string& icon, bool on, int size, const std::string& kind) {
     auto* t = Gtk::make_managed<Gtk::Box>();
     t->add_css_class("tile");
     if (!on) t->add_css_class("off");
+    if (!kind.empty()) t->add_css_class("kind-" + kind);
     t->set_valign(Gtk::Align::CENTER);
     auto* img = Gtk::make_managed<Gtk::Image>();
     img->set_from_icon_name(icon);
@@ -52,7 +53,7 @@ Gtk::Widget* make_dot(Dot d) {
     if (d == Dot::None) return nullptr;
     auto* w = Gtk::make_managed<Gtk::Box>();
     w->add_css_class("dot");
-    w->add_css_class(d == Dot::On ? "on" : d == Dot::Warn ? "warn" : "off");
+    w->add_css_class(d == Dot::On ? "on" : d == Dot::Warn ? "warn" : d == Dot::Bad ? "bad" : "off");
     w->set_valign(Gtk::Align::CENTER);
     w->set_halign(Gtk::Align::CENTER);
     w->set_size_request(8, 8);
@@ -78,7 +79,7 @@ Card make_card(const std::string& name, Gtk::Widget* tile, const std::string& ti
     c.child->set_name(name);
     c.child->set_size_request(250, -1);   // narrower than two of these: one across
     auto* hb = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 14);
-    hb->set_margin(14);
+    hb->add_css_class("card-body");   // its margin: roomy / compact (Theme)
     if (tile) {
         tile->set_valign(Gtk::Align::START);
         hb->append(*tile);

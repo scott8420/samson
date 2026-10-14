@@ -1,4 +1,5 @@
 #include "ContainersPage.hpp"
+#include "prefs/Settings.hpp"
 #include "Log.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
@@ -211,7 +212,7 @@ void ContainersPage::on_new() {
     if (!win) return;
     auto dialog = Gtk::FileDialog::create();
     dialog->set_title("New Container -- Name It and Pick Where It Lives");
-    dialog->set_initial_folder(Gio::File::create_for_path(home().string()));
+    dialog->set_initial_folder(Gio::File::create_for_path(prefs::containers_dir().string()));   // s014: Preferences -> Paths
     dialog->set_initial_name("Private.samson");
     dialog->save(*win, [this, dialog](const Glib::RefPtr<Gio::AsyncResult>& r) {
         Glib::RefPtr<Gio::File> f;
@@ -672,7 +673,7 @@ void ContainersPage::repaint() {
     for (const auto& r : m_rows) {
         const bool open = !r.st.mount.empty();
         // s013 CP3 / s014 grid: the tile lit while open, grey while locked.
-        auto* icon = widgets::make_tile(open ? "drive-harddisk-symbolic" : "changes-prevent-symbolic", open && r.exists, 46);
+        auto* icon = widgets::make_tile(open ? "drive-harddisk-symbolic" : "changes-prevent-symbolic", open && r.exists, 46, "container");
         auto card = widgets::make_card(r.id, icon, "<b>" + Glib::Markup::escape_text(fs::path(r.id).stem().string()) + "</b>",
                                        r.exists ? tilde(r.id) + " · " + box::human_size(r.size) : "missing: " + tilde(r.id));
         const widgets::Dot dot = !r.exists || !r.problem.empty() ? widgets::Dot::Warn : open ? widgets::Dot::On : widgets::Dot::Off;
