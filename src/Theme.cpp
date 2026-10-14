@@ -64,6 +64,17 @@ std::string sheet() {
         "list.cards > row:hover { background-color: alpha(currentColor, 0.06); }"
         "list.cards > row:selected { background-color: alpha(" + a + ", 0.16); border-color: " + a + "; color: inherit; }"
         "list.cards > row:selected .dim-label { color: inherit; opacity: 0.7; }"
+        // s014: the card GRID (the M9 mockup) -- a shade off the page, the pick
+        // ringed in the accent (an inset ring, so nothing moves when it lights).
+        "flowbox.cards { background: none; }"
+        "flowbox.cards > flowboxchild { padding: 0; border-radius: 14px; border: 1px solid alpha(currentColor, 0.10);"
+        "                   background-color: alpha(currentColor, 0.05); }"
+        "flowbox.cards > flowboxchild:hover { background-color: alpha(currentColor, 0.075); }"
+        "flowbox.cards > flowboxchild:selected { background-color: alpha(" + a + ", 0.10); border-color: " + a + ";"
+        "                   box-shadow: inset 0 0 0 1px " + a + "; color: inherit; }"
+        "flowbox.cards > flowboxchild:selected .dim-label { color: inherit; opacity: 0.7; }"
+        "flowbox.cards .tile { min-width: 46px; min-height: 46px; border-radius: 12px; }"
+        "flowbox.cards .card-title { font-size: 1.08em; }"
         ".tile { min-width: 40px; min-height: 40px; border-radius: 10px; color: white;"
         "        background-image: linear-gradient(145deg, shade(" + a + ", 1.25), shade(" + a + ", 0.8)); }"
         ".tile.off { background-image: linear-gradient(145deg, #8a8a8f, #5c5c61); }"

@@ -115,17 +115,16 @@ void ContainersPage::build() {
     m_tools_start.append(m_add);
     m_tools_start.append(m_reload);
 
-    m_list.set_selection_mode(Gtk::SelectionMode::SINGLE);
-    m_list.add_css_class("cards");
-    m_list.signal_selected_rows_changed().connect([this] {
+    widgets::setup_grid(m_list, Gtk::SelectionMode::SINGLE);
+    m_list.signal_selected_children_changed().connect([this] {
         if (m_painting) return;
-        auto* row = m_list.get_selected_row();
-        m_sel = row ? std::string(row->get_name()) : std::string();
+        auto picked = m_list.get_selected_children();
+        m_sel = picked.empty() ? std::string() : std::string(picked.front()->get_name());
         update_buttons();
         if (m_host.changed) m_host.changed();
     });
     // Double-click: open it, or show it when it is already open.
-    m_list.signal_row_activated().connect([this](Gtk::ListBoxRow*) {
+    m_list.signal_child_activated().connect([this](Gtk::FlowBoxChild*) {
         const Row* r = selected();
         if (!r) return;
         if (!r->st.mount.empty()) on_show(); else on_open();
@@ -671,64 +670,27 @@ void ContainersPage::repaint() {
     m_painting = true;
     while (auto* c = m_list.get_first_child()) m_list.remove(*c);
     for (const auto& r : m_rows) {
-        auto row = Gtk::make_managed<Gtk::ListBoxRow>();
-        row->set_name(r.id);
-        auto hb = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
-        hb->set_margin(10);
         const bool open = !r.st.mount.empty();
-        // s013 CP3: a card -- the tile lit while open, grey while locked.
-        auto* icon = widgets::make_tile(open ? "drive-harddisk-symbolic" : "changes-prevent-symbolic", open && r.exists);
-        auto text = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
-        text->set_hexpand(true);
-        auto nm = Gtk::make_managed<Gtk::Label>();
-        nm->set_xalign(0.0f);
-        nm->set_markup("<b>" + Glib::Markup::escape_text(fs::path(r.id).stem().string()) + "</b>");
-        auto sub = Gtk::make_managed<Gtk::Label>();
-        sub->set_xalign(0.0f);
-        sub->set_ellipsize(Pango::EllipsizeMode::START);
-        sub->add_css_class("dim-label");
-        sub->set_text(r.exists ? box::human_size(r.size) + "   " + tilde(r.id) : "missing: " + tilde(r.id));
-        text->append(*nm);
-        text->append(*sub);
+        // s013 CP3 / s014 grid: the tile lit while open, grey while locked.
+        auto* icon = widgets::make_tile(open ? "drive-harddisk-symbolic" : "changes-prevent-symbolic", open && r.exists, 46);
+        auto card = widgets::make_card(r.id, icon, "<b>" + Glib::Markup::escape_text(fs::path(r.id).stem().string()) + "</b>",
+                                       r.exists ? tilde(r.id) + " · " + box::human_size(r.size) : "missing: " + tilde(r.id));
+        const widgets::Dot dot = !r.exists || !r.problem.empty() ? widgets::Dot::Warn : open ? widgets::Dot::On : widgets::Dot::Off;
+        if (!r.exists) widgets::card_status(card, dot, "Missing -- the file is not there", "warning");
+        else if (!r.problem.empty()) widgets::card_status(card, dot, "Problem", "error")->set_tooltip_text(r.problem);
+        else if (open) widgets::card_status(card, dot, "Open at " + tilde(r.st.mount))->set_tooltip_text(r.st.mount);
+        else if (r.st.unlocked) widgets::card_status(card, dot, "Unlocked, not mounted", "warning");
+        else if (r.st.attached) widgets::card_status(card, dot, "Attached, locked", "warning");
+        else widgets::card_status(card, dot, "Locked");
         // Open: how full it is (the mounted filesystem's own count).
         struct statvfs fsv{};
         if (open && ::statvfs(r.st.mount.c_str(), &fsv) == 0 && fsv.f_blocks > 0) {
             const std::uint64_t total = static_cast<std::uint64_t>(fsv.f_blocks) * fsv.f_frsize;
             const std::uint64_t avail = static_cast<std::uint64_t>(fsv.f_bavail) * fsv.f_frsize;
             const std::uint64_t used = total > avail ? total - avail : 0;
-            auto bar = Gtk::make_managed<Gtk::LevelBar>();
-            bar->add_css_class("usage");
-            bar->set_min_value(0.0);
-            bar->set_max_value(1.0);
-            bar->set_value(total ? static_cast<double>(used) / static_cast<double>(total) : 0.0);
-            bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_LOW);
-            bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_HIGH);
-            bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_FULL);
-            bar->set_margin_top(4);
-            bar->set_size_request(180, -1);
-            bar->set_halign(Gtk::Align::START);
-            auto use = Gtk::make_managed<Gtk::Label>(box::human_size(used) + " used of " + box::human_size(total));
-            use->set_xalign(0.0f);
-            use->add_css_class("dim-label");
-            text->append(*bar);
-            text->append(*use);
+            widgets::card_usage(card, total ? static_cast<double>(used) / static_cast<double>(total) : 0.0,
+                                box::human_size(used) + " used of " + box::human_size(total));
         }
-        hb->append(*icon);
-        hb->append(*text);
-        auto st = Gtk::make_managed<Gtk::Label>();
-        if (!r.exists) { st->set_text("✗ missing"); st->add_css_class("warning"); }
-        else if (!r.problem.empty()) { st->set_text("✗ problem"); st->add_css_class("error"); st->set_tooltip_text(r.problem); }
-        else if (open) { st->set_text("open at " + tilde(r.st.mount)); }
-        else if (r.st.unlocked) { st->set_text("unlocked, not mounted"); st->add_css_class("warning"); }
-        else if (r.st.attached) { st->set_text("attached, locked"); st->add_css_class("warning"); }
-        else { st->set_text("locked"); st->add_css_class("dim-label"); }
-        st->set_ellipsize(Pango::EllipsizeMode::START);
-        st->set_max_width_chars(40);
-        if (auto* d = widgets::make_dot(!r.exists || !r.problem.empty() ? widgets::Dot::Warn
-                                        : open ? widgets::Dot::On : widgets::Dot::Off)) {
-            hb->append(*d);
-        }
-        hb->append(*st);
         // s011: the star -- the default container, the one the GNOME tile's
         // switch opens. One at most; a step (Ctrl+Z), like Remove.
         const bool def = m_boxes.default_id() == r.id;
@@ -736,16 +698,15 @@ void ContainersPage::repaint() {
         star->set_name("containers.default." + fs::path(r.id).stem().string());
         star->set_icon_name(def ? "starred-symbolic" : "non-starred-symbolic");
         star->add_css_class("flat");
-        star->set_valign(Gtk::Align::CENTER);
+        star->add_css_class("circular");
         star->set_tooltip_text(def ? "The default -- the GNOME tile's switch opens this one (click to clear)"
                                    : "Make this the default -- the GNOME tile's switch opens it");
         star->set_sensitive(!busy());
         const std::string id = r.id;
         star->signal_clicked().connect([this, id] { on_star(id); });
-        hb->append(*star);
-        row->set_child(*hb);
-        m_list.append(*row);
-        if (r.id == m_sel) m_list.select_row(*row);
+        card.corner->append(*star);
+        m_list.append(*card.child);
+        if (r.id == m_sel) m_list.select_child(*card.child);
     }
     m_scroll.set_visible(!m_rows.empty());
     m_empty.set_visible(m_rows.empty());

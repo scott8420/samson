@@ -202,7 +202,7 @@ private:
     // Keys page.
     widgets::Box     m_keys_page;
     widgets::Label   m_keys_status;
-    widgets::ListBox m_keys_list;
+    widgets::FlowBox m_keys_list;   // s014: the card grid
     widgets::Label   m_keys_unlocked;
     widgets::Tool    m_keys_refresh;
     widgets::Tool    m_keys_test;

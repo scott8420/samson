@@ -1,6 +1,7 @@
 #include "widgets/Widgets.hpp"
 
 #include <glibmm/markup.h>
+#include <gtkmm/levelbar.h>
 
 namespace samson::widgets {
 
@@ -56,6 +57,86 @@ Gtk::Widget* make_dot(Dot d) {
     w->set_halign(Gtk::Align::CENTER);
     w->set_size_request(8, 8);
     return w;
+}
+
+void setup_grid(Gtk::FlowBox& g, Gtk::SelectionMode mode) {
+    g.add_css_class("cards");
+    g.set_selection_mode(mode);
+    g.set_activate_on_single_click(false);
+    g.set_homogeneous(true);
+    g.set_min_children_per_line(1);
+    g.set_max_children_per_line(2);
+    g.set_column_spacing(14);
+    g.set_row_spacing(14);
+    g.set_valign(Gtk::Align::START);
+    g.set_margin(2);   // room for the pick's ring
+}
+
+Card make_card(const std::string& name, Gtk::Widget* tile, const std::string& title_markup, const std::string& sub) {
+    Card c;
+    c.child = Gtk::make_managed<Gtk::FlowBoxChild>();
+    c.child->set_name(name);
+    c.child->set_size_request(250, -1);   // narrower than two of these: one across
+    auto* hb = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 14);
+    hb->set_margin(14);
+    if (tile) {
+        tile->set_valign(Gtk::Align::START);
+        hb->append(*tile);
+    }
+    c.body = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 3);
+    c.body->set_hexpand(true);
+    auto* nm = Gtk::make_managed<Gtk::Label>();
+    nm->set_xalign(0.0f);
+    nm->set_ellipsize(Pango::EllipsizeMode::END);
+    nm->add_css_class("card-title");
+    nm->set_markup(title_markup);
+    c.body->append(*nm);
+    if (!sub.empty()) {
+        auto* sl = Gtk::make_managed<Gtk::Label>(sub);
+        sl->set_xalign(0.0f);
+        sl->set_ellipsize(Pango::EllipsizeMode::START);
+        sl->add_css_class("dim-label");
+        sl->set_tooltip_text(sub);
+        c.body->append(*sl);
+    }
+    hb->append(*c.body);
+    c.corner = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 0);
+    c.corner->set_valign(Gtk::Align::START);
+    hb->append(*c.corner);
+    c.child->set_child(*hb);
+    return c;
+}
+
+Gtk::Label* card_status(Card& c, Dot d, const std::string& text, const char* css) {
+    auto* line = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 7);
+    line->add_css_class("card-status");
+    if (auto* w = make_dot(d)) line->append(*w);
+    auto* l = Gtk::make_managed<Gtk::Label>(text);
+    l->set_xalign(0.0f);
+    l->set_ellipsize(Pango::EllipsizeMode::END);
+    l->set_hexpand(true);
+    if (css && *css) l->add_css_class(css);
+    line->append(*l);
+    c.body->append(*line);
+    return l;
+}
+
+void card_usage(Card& c, double fraction, const std::string& line) {
+    auto* bar = Gtk::make_managed<Gtk::LevelBar>();
+    bar->add_css_class("usage");
+    bar->set_min_value(0.0);
+    bar->set_max_value(1.0);
+    bar->set_value(fraction < 0 ? 0.0 : fraction > 1 ? 1.0 : fraction);
+    bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_LOW);
+    bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_HIGH);
+    bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_FULL);
+    bar->set_margin_top(8);
+    bar->set_hexpand(true);
+    auto* use = Gtk::make_managed<Gtk::Label>(line);
+    use->set_xalign(0.0f);
+    use->add_css_class("dim-label");
+    c.body->append(*bar);
+    c.body->append(*use);
 }
 
 }  // namespace samson::widgets

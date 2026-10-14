@@ -130,7 +130,7 @@ private:
     widgets::Tool           m_add;
     widgets::Tool           m_reload;
     widgets::ScrolledWindow m_scroll;
-    widgets::ListBox        m_list;
+    widgets::FlowBox        m_list;   // s014: the card grid
     widgets::Label          m_empty;
     widgets::Label          m_status;
     widgets::Button         m_show;

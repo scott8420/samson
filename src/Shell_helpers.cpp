@@ -315,50 +315,34 @@ void Shell::repaint_keys() {  // helper: the Keys page
     for (const auto& t : toks) m_plugged.insert(t.serial);
     for (const auto& e : m_ring.entries()) {
         (e.kind == v::KeyKind::Piv ? piv : rec)++;
-        auto row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
-        row->set_margin(10);
         bool plugged = false;
         for (const auto& t : toks) plugged = plugged || t.serial == e.serial;
-        // s013 CP3: a card -- the tile lit while the YubiKey is plugged in (the paper key: always).
-        auto* icon = widgets::make_tile(e.kind == v::KeyKind::Piv ? "auth-smartcard-symbolic" : "document-edit-symbolic",
-                                        e.kind != v::KeyKind::Piv || plugged);
-        auto text = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
-        text->set_hexpand(true);
-        auto name = Gtk::make_managed<Gtk::Label>();
-        name->set_xalign(0.0f);
-        name->set_markup("<b>" + Glib::Markup::escape_text(e.kind == v::KeyKind::Piv ? "YubiKey " + e.label : e.label + " (recovery)") + "</b>");
-        auto fp = Gtk::make_managed<Gtk::Label>((e.serial.empty() ? std::string() : "serial " + e.serial + "   ") +
-                                                "fingerprint " + e.key.fingerprint_hex());
+        const bool piv_key = e.kind == v::KeyKind::Piv;
+        // s013 CP3 / s014 grid: the tile lit while the YubiKey is plugged in (the paper key: always).
+        auto* icon = widgets::make_tile(piv_key ? "auth-smartcard-symbolic" : "document-edit-symbolic", !piv_key || plugged, 46);
+        auto card = widgets::make_card("keys.card." + e.key.fingerprint_hex(), icon,
+                                       "<b>" + Glib::Markup::escape_text(piv_key ? "YubiKey " + e.label : e.label + " (recovery)") + "</b>",
+                                       piv_key && !e.serial.empty() ? "serial " + e.serial : "paper -- keep it in the safe");
+        auto fp = Gtk::make_managed<Gtk::Label>(e.key.fingerprint_hex());
         fp->set_xalign(0.0f);
         fp->add_css_class("dim-label");
         fp->add_css_class("monospace");
-        text->append(*name);
-        text->append(*fp);
-        auto where = Gtk::make_managed<Gtk::Label>();
-        if (e.kind == v::KeyKind::Recovery) {
-            where->set_text("paper -- keep it in the safe");
-            where->add_css_class("dim-label");
-        } else {
-            bool here = false;
-            for (const auto& t : toks) here = here || t.serial == e.serial;
-            if (here) where->set_text("plugged in");
-            else { where->set_text(tok_err.empty() ? "not plugged in" : "can't check"); where->add_css_class("dim-label"); }
-            if (!tok_err.empty()) where->set_tooltip_text(tok_err);
-        }
+        fp->set_tooltip_text("Fingerprint");
+        card.body->append(*fp);
+        if (!piv_key) widgets::card_status(card, widgets::Dot::On, "Ready -- opens anything, by hand");
+        else if (plugged) widgets::card_status(card, widgets::Dot::On, "Plugged in");
+        else if (!tok_err.empty()) widgets::card_status(card, widgets::Dot::Warn, "Can't check", "dim-label")->set_tooltip_text(tok_err);
+        else widgets::card_status(card, widgets::Dot::Off, "Not plugged in", "dim-label");
         auto rm = Gtk::make_managed<Gtk::Button>();
         rm->set_icon_name("user-trash-symbolic");
         rm->add_css_class("flat");
-        rm->set_valign(Gtk::Align::CENTER);
+        rm->add_css_class("circular");
         rm->set_tooltip_text("Remove from the keyring… (Ctrl+Z puts it back)");
         rm->set_name("keys.remove." + e.key.fingerprint_hex());
         rm->signal_clicked().connect([this, fp = e.key.fingerprint_hex()] { on_remove_key(fp); });
-        row->append(*icon);
-        row->append(*text);
-        if (e.kind == v::KeyKind::Piv)
-            if (auto* d = widgets::make_dot(plugged ? widgets::Dot::On : widgets::Dot::Off)) row->append(*d);
-        row->append(*where);
-        row->append(*rm);
-        m_keys_list.append(*row);
+        card.corner->append(*rm);
+        card.child->set_focusable(false);
+        m_keys_list.append(*card.child);
     }
     std::string status;
     if (!m_keys_error.empty()) status = "<b>The keyring could not be read.</b>\n" + Glib::Markup::escape_text(m_keys_error);

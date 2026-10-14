@@ -299,8 +299,7 @@ void Shell::build_keys_page() {  // zone: the Keys page
     m_keys_status.set_wrap(true);
     m_keys_page.append(m_keys_status);
 
-    m_keys_list.set_selection_mode(Gtk::SelectionMode::NONE);
-    m_keys_list.add_css_class("cards");
+    widgets::setup_grid(m_keys_list, Gtk::SelectionMode::NONE);
     m_keys_page.append(m_keys_list);
 
     m_keys_unlocked.set_xalign(0.0f);

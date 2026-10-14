@@ -78,27 +78,27 @@ void HealthPage::build() {  // zone
     top->append(m_go_catalog);
     append(*top);
 
-    m_list.set_selection_mode(Gtk::SelectionMode::MULTIPLE);
-    m_list.add_css_class("cards");
-    m_list.signal_selected_rows_changed().connect([this] {
+    widgets::setup_grid(m_list, Gtk::SelectionMode::MULTIPLE);
+    m_list.signal_selected_children_changed().connect([this] {
         if (m_painting) return;
         m_sel.clear();
-        for (auto* r : m_list.get_selected_rows()) m_sel.insert(r->get_name());
+        for (auto* r : m_list.get_selected_children()) m_sel.insert(r->get_name());
         update_buttons();
         if (m_host.changed) m_host.changed();
     });
     // A plain click picks ONE (Finder); Ctrl+click adds or drops, Shift+click
-    // a range. GTK's multi-select list adds on a plain click -- caught here
-    // first (capture phase); with a modifier GTK's own handling runs.
+    // a range. Caught here first (capture phase) so a plain click never adds;
+    // with a modifier GTK's own handling runs.
     auto click = Gtk::GestureClick::create();
     click->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
-    click->signal_pressed().connect([this, c = click.get()](int, double, double y) {
+    click->signal_pressed().connect([this, c = click.get()](int n, double x, double y) {
         const auto mods = c->get_current_event_state() & (Gdk::ModifierType::CONTROL_MASK | Gdk::ModifierType::SHIFT_MASK);
-        if (mods != Gdk::ModifierType{} || m_running) return;
-        auto* row = m_list.get_row_at_y(static_cast<int>(y));
-        if (!row) return;
+        if (mods != Gdk::ModifierType{} || m_running || n > 1) return;
+        auto* card = m_list.get_child_at_pos(static_cast<int>(x), static_cast<int>(y));
+        if (!card) return;
         m_list.unselect_all();
-        m_list.select_row(*row);
+        m_list.select_child(*card);
+        card->grab_focus();
         c->set_state(Gtk::EventSequenceState::CLAIMED);
     });
     m_list.add_controller(click);
@@ -188,37 +188,15 @@ void HealthPage::repaint() {  // helper
     m_painting = true;
     while (auto* c = m_list.get_first_child()) m_list.remove(*c);
     for (const auto& r : m_rows) {
-        auto row = Gtk::make_managed<Gtk::ListBoxRow>();
-        row->set_name(r.item.sealed);
-        auto hb = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
-        hb->set_margin(10);
-        hb->append(*widgets::make_tile(icon_for(r.item), r.st == hl::State::Fine));
-        auto text = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
-        text->set_hexpand(true);
-        auto nm = Gtk::make_managed<Gtk::Label>();
-        nm->set_xalign(0.0f);
-        nm->set_ellipsize(Pango::EllipsizeMode::END);
-        nm->set_markup("<b>" + Glib::Markup::escape_text(r.item.name) + "</b>");
-        auto sub = Gtk::make_managed<Gtk::Label>(tilde(r.item.sealed));
-        sub->set_xalign(0.0f);
-        sub->set_ellipsize(Pango::EllipsizeMode::START);
-        sub->add_css_class("dim-label");
-        text->append(*nm);
-        text->append(*sub);
-        hb->append(*text);
+        auto card = widgets::make_card(r.item.sealed, widgets::make_tile(icon_for(r.item), r.st == hl::State::Fine, 46),
+                                       "<b>" + Glib::Markup::escape_text(r.item.name) + "</b>", tilde(r.item.sealed));
         const widgets::Dot d = r.st == hl::State::Fine ? widgets::Dot::On : widgets::Dot::Warn;
-        if (auto* w = widgets::make_dot(d)) hb->append(*w);
-        auto st = Gtk::make_managed<Gtk::Label>();
-        st->set_ellipsize(Pango::EllipsizeMode::END);
-        st->set_max_width_chars(34);
-        if (!r.last) { st->set_text("never checked"); st->add_css_class("dim-label"); }
-        else if (!r.last->ok) { st->set_text(r.last->note); st->add_css_class("warning"); st->set_tooltip_text(r.last->note); }
-        else st->set_text("checked " + ago(r.last->at) + (r.last->level == "deep" ? " (deep)" : ""));
-        if (r.st == hl::State::Due && r.last && r.last->ok) st->set_text("due -- last checked " + ago(r.last->at));
-        hb->append(*st);
-        row->set_child(*hb);
-        m_list.append(*row);
-        if (m_sel.count(r.item.sealed)) m_list.select_row(*row);
+        if (!r.last) widgets::card_status(card, d, "Never checked", "dim-label");
+        else if (!r.last->ok) widgets::card_status(card, d, r.last->note, "warning")->set_tooltip_text(r.last->note);
+        else if (r.st == hl::State::Due) widgets::card_status(card, d, "Due -- last checked " + ago(r.last->at));
+        else widgets::card_status(card, d, "Checked " + ago(r.last->at) + (r.last->level == "deep" ? " (deep)" : ""));
+        m_list.append(*card.child);
+        if (m_sel.count(r.item.sealed)) m_list.select_child(*card.child);
     }
     const bool open = m_host.catalog && m_host.catalog();
     m_scroll.set_visible(!m_rows.empty());

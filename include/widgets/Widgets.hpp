@@ -6,6 +6,8 @@
 #include <gtkmm/dropdown.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/expander.h>
+#include <gtkmm/flowbox.h>
+#include <gtkmm/flowboxchild.h>
 #include <gtkmm/image.h>
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
@@ -31,6 +33,7 @@ using Button         = Named<Gtk::Button>;
 using DropDown       = Named<Gtk::DropDown>;      // s006
 using Entry          = Named<Gtk::Entry>;
 using Expander       = Named<Gtk::Expander>;      // s006
+using FlowBox        = Named<Gtk::FlowBox>;       // s014: the card grid
 using Image          = Named<Gtk::Image>;
 using Label          = Named<Gtk::Label>;
 using ListBox        = Named<Gtk::ListBox>;
@@ -73,5 +76,22 @@ Gtk::Widget* make_tile(const std::string& icon, bool on, int size = 40);
 // classes ("error", "warning", "dim-label") colour the line.
 inline std::string ok_mark() { return "<span foreground='#2ec27e' weight='bold'>✓</span> "; }
 void show_status(Gtk::Label& l, const std::string& text, const char* css);
+
+// s014 (Scott's note on the M9 mockup): cards in a GRID, two across -- the
+// big tile on the left, the name, a dim line, the status line with its dot,
+// a usage bar under it; the card a shade off the page, the pick ringed in
+// the accent. A click picks, a double-click activates (never a single one).
+void setup_grid(Gtk::FlowBox& grid, Gtk::SelectionMode mode);
+struct Card {
+    Gtk::FlowBoxChild* child = nullptr;   // the card; its name = the item's id
+    Gtk::Box* body = nullptr;             // the text column -- append more lines
+    Gtk::Box* corner = nullptr;           // top right -- a star, a trash can
+};
+Card make_card(const std::string& name, Gtk::Widget* tile, const std::string& title_markup, const std::string& sub);
+// The status line: a dot, then the words -- regular text unless `css` is
+// "warning" / "error" / "dim-label" (Scott's dark-theme rule).
+Gtk::Label* card_status(Card& c, Dot d, const std::string& text, const char* css = "");
+// A usage bar the width of the text, with its line under it.
+void card_usage(Card& c, double fraction, const std::string& line);
 
 }  // namespace samson::widgets

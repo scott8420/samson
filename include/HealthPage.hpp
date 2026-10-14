@@ -73,7 +73,7 @@ private:
     widgets::Label          m_summary;
     widgets::Button         m_go_catalog;
     widgets::ScrolledWindow m_scroll;
-    widgets::ListBox        m_list;
+    widgets::FlowBox        m_list;   // s014: the card grid
     widgets::Label          m_empty;
     widgets::Label          m_status;
     widgets::ProgressBar    m_progress;

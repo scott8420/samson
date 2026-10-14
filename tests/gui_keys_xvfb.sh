@@ -95,7 +95,7 @@ xdotool type "AAAA BBBB CCCC"; xdotool key Return; sleep 0.8; shot p2
 chk "a wrong paper code is refused, nothing added" bash -c "! grep -q recovery $W/config/samson/keyring.json"
 c "$BACK_X" "$BACK_Y" 1; shot p3; c 317 307 1     # Back, then Cancel (discards the key)
 chk "Back, Cancel: dialog closed, no paper key" bash -c "! grep -q recovery $W/config/samson/keyring.json && ! xdotool search --name 'Paper Recovery Key' >/dev/null 2>&1 || ! xdotool search --onlyvisible --name 'Paper Recovery Key' >/dev/null 2>&1"
-c 946 206 1.2; shot r1                           # trash can on the 5Ci row (s013: cards)
+c 943 130 1.2; shot r1                           # trash can on the 5Ci card (s014: the grid, top right)
 c 437 148 1.2; shot r2                           # Remove
 chk "Remove takes the 5Ci out of the keyring" bash -c "! grep -q '\"5Ci\"' $W/config/samson/keyring.json && grep -q 'removed' $W/app.log"
 c 600 550 0.3; xdotool key ctrl+z; sleep 1.2; shot r3

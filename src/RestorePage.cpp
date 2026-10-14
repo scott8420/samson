@@ -80,16 +80,15 @@ void RestorePage::build() {
     m_tools_start.append(m_add);
     m_tools_start.append(m_reload);
 
-    m_list.set_selection_mode(Gtk::SelectionMode::SINGLE);
-    m_list.add_css_class("cards");
-    m_list.signal_selected_rows_changed().connect([this] {
+    widgets::setup_grid(m_list, Gtk::SelectionMode::SINGLE);
+    m_list.signal_selected_children_changed().connect([this] {
         if (m_painting) return;
-        auto* row = m_list.get_selected_row();
-        m_sel = row ? std::string(row->get_name()) : std::string();
+        auto picked = m_list.get_selected_children();
+        m_sel = picked.empty() ? std::string() : std::string(picked.front()->get_name());
         update_buttons();
         if (m_host.changed) m_host.changed();
     });
-    m_list.signal_row_activated().connect([this](Gtk::ListBoxRow*) { on_browse(); });
+    m_list.signal_child_activated().connect([this](Gtk::FlowBoxChild*) { on_browse(); });
     m_scroll.set_child(m_list);
     m_scroll.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
     m_scroll.set_vexpand(true);
@@ -442,41 +441,24 @@ void RestorePage::repaint() {
     m_painting = true;
     while (auto* c = m_list.get_first_child()) m_list.remove(*c);
     for (const auto& s : m_sets) {
-        auto row = Gtk::make_managed<Gtk::ListBoxRow>();
-        row->set_name(s.dir.string());
-        auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
-        box->set_margin(10);
-        auto it0 = m_result.find(s.dir.string());
-        const bool ok = it0 != m_result.end() && it0->second.second == "success";
-        auto* icon = widgets::make_tile("package-x-generic-symbolic", s.problem.empty());
-        auto text = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
-        text->set_hexpand(true);
-        auto name = Gtk::make_managed<Gtk::Label>();
-        name->set_xalign(0.0f);
-        name->set_markup("<b>" + Glib::Markup::escape_text(s.name) + "</b>");
-        auto sub = Gtk::make_managed<Gtk::Label>();
-        sub->set_xalign(0.0f);
-        sub->set_ellipsize(Pango::EllipsizeMode::START);
-        sub->add_css_class("dim-label");
-        sub->set_text(s.problem.empty()
-                          ? human(s.total_size) + " in " + std::to_string(s.parts) + (s.parts == 1 ? " part" : " parts") + "   " +
-                                tilde(s.dir.parent_path())
-                          : "manifest unreadable: " + s.problem);
-        text->append(*name);
-        text->append(*sub);
-        box->append(*icon);
-        box->append(*text);
+        auto* icon = widgets::make_tile("package-x-generic-symbolic", s.problem.empty(), 46);
+        auto card = widgets::make_card(s.dir.string(), icon, "<b>" + Glib::Markup::escape_text(s.name) + "</b>",
+                                       s.problem.empty()
+                                           ? tilde(s.dir.parent_path()) + " · " + human(s.total_size) + " in " +
+                                                 std::to_string(s.parts) + (s.parts == 1 ? " part" : " parts")
+                                           : "manifest unreadable: " + s.problem);
         auto it = m_result.find(s.dir.string());
         if (it != m_result.end()) {
-            auto r = Gtk::make_managed<Gtk::Label>();
-            if (it->second.second == "success") r->set_text(it->second.first);
-            else { r->set_text(it->second.first); r->add_css_class(it->second.second.c_str()); }
-            if (auto* d = widgets::make_dot(ok ? widgets::Dot::On : widgets::Dot::Warn)) box->append(*d);
-            box->append(*r);
+            const bool ok = it->second.second == "success";
+            widgets::card_status(card, ok ? widgets::Dot::On : widgets::Dot::Warn, it->second.first,
+                                 ok ? "" : it->second.second.c_str())->set_tooltip_text(it->second.first);
+        } else if (!s.problem.empty()) {
+            widgets::card_status(card, widgets::Dot::Warn, "Can't read its manifest", "warning");
+        } else {
+            widgets::card_status(card, widgets::Dot::Off, "Not checked this session", "dim-label");
         }
-        row->set_child(*box);
-        m_list.append(*row);
-        if (s.dir.string() == m_sel) m_list.select_row(*row);
+        m_list.append(*card.child);
+        if (s.dir.string() == m_sel) m_list.select_child(*card.child);
     }
     m_scroll.set_visible(!m_sets.empty());
     m_empty.set_visible(m_sets.empty());
