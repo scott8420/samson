@@ -21,9 +21,10 @@
 // bundle (the RESOURCE-PIPELINE paradigm -- App::on_activate registers it), so
 // the window also exercises resource resolution + theme recolour.
 //
-// It is deliberately minimal: this is a paradigm seed, not a product About box,
-// so there's no branded chrome (credits, licence, links) -- just enough to prove
-// the lifetime and the resource icon. See docs/resources-and-dialog-lifetime.md.
+// s015 (Scott): two tabs in the title bar -- About, and Credits (who made it,
+// the libraries it is built on and the services it works with, each with its
+// licence and, where the library says, the version running now).
+// See docs/resources-and-dialog-lifetime.md.
 // ─────────────────────────────────────────────────────────────────────────────
 namespace samson {
 
@@ -31,6 +32,8 @@ class AboutWindow : public Gtk::Window {
 public:
     explicit AboutWindow(Gtk::Window& parent);
     ~AboutWindow() override;
+private:
+    Gtk::Widget& credits_page();
 };
 
 }  // namespace samson
