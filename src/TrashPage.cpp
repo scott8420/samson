@@ -6,6 +6,7 @@
 #include <glibmm/markup.h>
 #include <gtkmm/alertdialog.h>
 #include <gtkmm/gestureclick.h>
+#include <gtkmm/image.h>
 #include <gtkmm/separator.h>
 #include <gtkmm/window.h>
 
@@ -62,6 +63,9 @@ TrashPage::TrashPage(Host host)
       m_list("trash.list"),
       m_empty("trash.empty"),
       m_status("trash.status"),
+      m_where_text("trash.where"),
+      m_where_open("trash.where_open"),
+      m_where_file("trash.file"),
       m_reload("trash.reload"),
       m_put_back("trash.put_back"),
       m_delete("trash.delete"),
@@ -71,6 +75,25 @@ void TrashPage::build() {
     set_margin(12);
     m_summary.set_xalign(0.0f);
     append(m_summary);
+
+    // s015 (M10 CP3b): where kept originals live, and what waits.
+    m_where.set_margin_top(2);
+    m_where.set_margin_bottom(4);
+    m_where_text.set_xalign(0.0f);
+    m_where_text.set_wrap(true);
+    m_where_text.set_hexpand(true);
+    m_where_open.set_label("Open…");
+    m_where_open.set_valign(Gtk::Align::CENTER);
+    m_where_open.signal_clicked().connect([this] { if (m_host.open_container && !m_hp.box.empty()) m_host.open_container(m_hp.box); });
+    m_where_file.set_label("File Them");
+    m_where_file.set_valign(Gtk::Align::CENTER);
+    m_where_file.add_css_class("suggested-action");
+    m_where_file.signal_clicked().connect([this] { on_file(); });
+    m_where.append(m_where_text);
+    m_where.append(m_where_open);
+    m_where.append(m_where_file);
+    m_where.set_visible(false);
+    append(m_where);
 
     widgets::setup_grid(m_list, Gtk::SelectionMode::MULTIPLE);
     m_list.signal_selected_children_changed().connect([this] {
@@ -146,7 +169,11 @@ void TrashPage::build() {
 }
 
 void TrashPage::shown() {
-    m_items = org::trash_list();
+    m_hp = org::paths_now();   // s015: inside the originals container, open or locked
+    m_waiting = org::waiting(m_hp).size();
+    m_older = org::older_count(m_hp);
+    m_moved = org::mount_moved(m_hp);
+    m_items = org::trash_list(m_hp);
     std::set<std::string> keep;
     for (const auto& t : m_items)
         if (m_sel.count(t.slot.string())) keep.insert(t.slot.string());
@@ -171,9 +198,11 @@ void TrashPage::repaint() {
         if (m_sel.count(t.slot.string())) m_list.select_child(*card.child);
     }
     m_scroll.set_visible(!m_items.empty());
-    m_empty.set_visible(m_items.empty());
+    m_empty.set_visible(m_items.empty() && !m_hp.locked);
+    paint_where();
     const int days = prefs::load().empty_trash_days;
-    m_summary.set_markup(m_items.empty() ? std::string("<b>Empty</b>")
+    if (m_hp.locked) m_summary.set_markup("<b>Locked</b>");
+    else m_summary.set_markup(m_items.empty() ? std::string("<b>Empty</b>")
                                          : "<b>" + std::to_string(m_items.size()) + (m_items.size() == 1 ? " original" : " originals") +
                                                "</b>  ·  " + human(bytes) +
                                                (days > 0 ? "  ·  emptied after " + std::to_string(days) + " days" : ""));
@@ -183,10 +212,10 @@ void TrashPage::repaint() {
 }
 
 void TrashPage::update_buttons() {
-    const std::size_t n = m_sel.size();
+    const std::size_t n = m_filing ? 0 : m_sel.size();
     m_put_back.set_sensitive(n > 0);
     m_delete.set_sensitive(n > 0);
-    m_empty_all.set_sensitive(!m_items.empty());
+    m_empty_all.set_sensitive(!m_items.empty() && !m_filing);
     m_put_back.set_label(n > 1 ? "Put Back " + std::to_string(n) : "Put Back");
     m_delete.set_label(n > 1 ? "Delete " + std::to_string(n) : "Delete");
 }
@@ -208,7 +237,7 @@ void TrashPage::on_put_back() {
     std::size_t back = 0;
     std::string why;
     for (const auto& t : ts) {
-        if (auto w = org::put_back(t); w.empty()) ++back;
+        if (auto w = org::put_back(t, m_hp); w.empty()) ++back;
         else if (why.empty()) why = t.name + ": " + w;
     }
     if (auto lg = log::get(log::Area::App)) lg->info("trash: {} put back", back);
@@ -237,7 +266,7 @@ void TrashPage::on_delete() {
         std::size_t gone = 0;
         std::string why;
         for (const auto& t : ts) {
-            if (auto w = org::delete_forever(t); w.empty()) ++gone;
+            if (auto w = org::delete_forever(t, m_hp); w.empty()) ++gone;
             else if (why.empty()) why = t.name + ": " + w;
         }
         if (auto lg = log::get(log::Area::App)) lg->info("trash: {} deleted for good", gone);
@@ -262,7 +291,7 @@ void TrashPage::on_empty() {
         int pick = -1;
         try { pick = ask->choose_finish(r); } catch (const Glib::Error&) { return; }
         if (pick != 0) return;
-        const auto er = org::empty_trash(0);
+        const auto er = org::empty_trash(0, m_hp);
         if (auto lg = log::get(log::Area::App)) lg->info("trash: emptied, {} deleted for good", er.removed);
         m_sel.clear();
         shown();
@@ -272,8 +301,129 @@ void TrashPage::on_empty() {
 }
 
 std::string TrashPage::summary() const {
-    if (m_items.empty()) return "Empty";
-    return std::to_string(m_items.size()) + (m_items.size() == 1 ? " original" : " originals");
+    std::string s = m_hp.locked ? std::string("Locked")
+                  : m_items.empty() ? std::string("Empty")
+                                    : std::to_string(m_items.size()) + (m_items.size() == 1 ? " original" : " originals");
+    if (m_waiting) s += " · " + std::to_string(m_waiting) + " waiting";
+    return s;
+}
+
+std::string TrashPage::waiting_note() const {
+    if (!m_waiting || m_hp.box.empty()) return "";
+    return std::to_string(m_waiting) + (m_waiting == 1 ? " original" : " originals") + " waiting -- open " +
+           org::box_name(m_hp) + " to file them";
+}
+
+void TrashPage::paint_where() {
+    if (m_hp.box.empty()) {
+        // No container named any more, but some still wait from when one was.
+        m_where.set_visible(m_waiting > 0);
+        if (!m_waiting) return;
+        m_where_text.set_markup("<b>" + std::to_string(m_waiting) + (m_waiting == 1 ? " original" : " originals") +
+                                " waiting</b> -- File Them puts them in " +
+                                Glib::Markup::escape_text(tilde(m_hp.done.string())) + (m_filing ? "\nFiling…" : ""));
+        m_where_open.set_visible(false);
+        m_where_file.set_visible(true);
+        m_where_file.set_sensitive(!m_filing);
+        return;
+    }
+    m_where.set_visible(true);
+    const std::string name = "<b>" + Glib::Markup::escape_text(org::box_name(m_hp)) + "</b>";
+    std::string t;
+    if (m_hp.locked) {
+        t = "Kept originals and Samson Trash are inside " + name + ", which is locked.";
+        if (m_waiting)
+            t += "\n<b>" + std::to_string(m_waiting) + (m_waiting == 1 ? " original" : " originals") + " waiting</b> -- open " +
+                 name + " to file them.";
+    } else {
+        t = "Kept originals and Samson Trash are inside " + name + "  <span alpha='60%'>" +
+            Glib::Markup::escape_text(tilde(m_hp.done.parent_path().string())) + "</span>";
+        if (m_waiting)
+            t += "\n<b>" + std::to_string(m_waiting) + (m_waiting == 1 ? " original" : " originals") +
+                 " waiting</b> -- Samson files them in a moment, or File Them now.";
+        if (m_older)
+            t += "\n" + std::to_string(m_older) + (m_older == 1 ? " item from before is" : " items from before are") + " still in " +
+                 Glib::Markup::escape_text(tilde(m_hp.root.string())) + " -- File Them moves them in (the catalog unlocked).";
+        if (m_moved) t += "\nIt opened at a new place -- File Them tells the catalog.";
+    }
+    if (m_filing) t += "\nFiling…";
+    m_where_text.set_markup(t);
+    m_where_open.set_label("Open " + org::box_name(m_hp) + "…");
+    m_where_open.set_visible(m_hp.locked);
+    m_where_file.set_visible(!m_hp.locked && (m_waiting || m_older || m_moved));
+    m_where_file.set_sensitive(!m_filing);
+}
+
+void TrashPage::on_file() {
+    if (m_filing || m_hp.locked || !m_host.runner) return;
+    if (m_host.other_busy && m_host.other_busy()) { status("Busy -- wait for the other run to finish.", "warning"); return; }
+    // The catalog is told where each older one goes -- so those wait for it to be open.
+    const bool cat_open = m_host.catalog && m_host.catalog();
+    const bool older = (m_older || m_moved) && cat_open;
+    m_older_left = (m_older || m_moved) && !cat_open;
+    if (!m_waiting && m_older_left) {
+        status("Unlock the catalog first (Library -> Catalog): it is told where each older one goes. Then File Them again.",
+               "warning");
+        if (m_host.show_catalog) m_host.show_catalog();
+        return;
+    }
+    std::vector<vault::Recipient> rs = m_host.recipients ? m_host.recipients() : std::vector<vault::Recipient>{};
+    m_filing = true;
+    m_filed = std::make_shared<org::FileResult>();
+    if (m_host.task_started) m_host.task_started();
+    paint_where();
+    update_buttons();
+    status("Filing originals in " + org::box_name(m_hp) + "…", "dim-label");
+    if (auto lg = log::get(log::Area::Jobs)) lg->info("originals: filing {} waiting, {} older", m_waiting, m_older);
+    auto res = m_filed;
+    const hot::Paths hp = m_hp;
+    m_filing_hp = m_hp;   // the catalog is told about THIS place, whatever shown() reads meanwhile
+    m_host.runner->run_task([hp, rs, older, res] {
+        if (!rs.empty()) {
+            auto w = org::file_waiting(hp, rs);
+            res->filed += w.filed;
+            res->bytes += w.bytes;
+            res->problems = std::move(w.problems);
+            res->catalog = w.catalog;
+        }
+        if (older) {
+            auto o = org::file_older(hp);
+            res->filed += o.filed;
+            res->trash += o.trash;
+            res->bytes += o.bytes;
+            res->problems.insert(res->problems.end(), o.problems.begin(), o.problems.end());
+            res->moved = std::move(o.moved);
+        }
+        return std::string();
+    }, m_host.wake);
+}
+
+void TrashPage::on_event(const core::RunEvent& e) {
+    using T = core::RunEvent::Type;
+    if (e.type != T::Finished && e.type != T::Failed) return;
+    m_filing = false;
+    std::string told;
+    // Everything written down for the catalog (this run's moves, other mounts, an
+    // earlier run's that could not be told) -- told now if it is open.
+    if (org::mount_moved(m_filing_hp)) {
+        if (catalog::Catalog* c = m_host.catalog ? m_host.catalog() : nullptr) told = org::tell_catalog(m_filing_hp, *c);
+        else told = "the catalog was locked meanwhile -- unlock it and File Them again";
+    }
+    if (m_host.task_ended) m_host.task_ended();
+    const auto r = m_filed ? *m_filed : org::FileResult{};
+    m_filed.reset();
+    if (auto lg = log::get(log::Area::Jobs)) lg->info("originals: filed {}, {} trash item(s), {} problem(s)", r.filed, r.trash, r.problems.size());
+    shown();
+    std::string msg = std::to_string(r.filed) + (r.filed == 1 ? " original" : " originals") +
+                      (r.trash ? " and " + std::to_string(r.trash) + " Samson Trash " + (r.trash == 1 ? "item" : "items") : "") +
+                      " filed in " + org::box_name(m_hp) + " (" + human(r.bytes) + ").";
+    if (e.type == T::Failed) status("Filing stopped: " + e.msg, "error");
+    else if (!r.problems.empty()) status(msg + " " + std::to_string(r.problems.size()) + " stayed: " + r.problems.front(), "warning");
+    else if (!told.empty()) status(msg + " But " + told + ".", "warning");
+    else if (!r.catalog.empty()) status(msg + " The catalog: " + r.catalog + ".", "warning");
+    else if (m_older_left) status(msg + " The older ones wait for the catalog: unlock it (Library -> Catalog), then File Them again.", "warning");
+    else status(msg, "success");
+    m_older_left = false;
 }
 
 InfoView TrashPage::info() const {

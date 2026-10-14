@@ -4,6 +4,7 @@
 #include "Theme.hpp"
 #include "Registry.hpp"
 #include "originals/Originals.hpp"
+#include "container/Container.hpp"
 #include "widgets/Widgets.hpp"
 
 #include <giomm/file.h>
@@ -231,6 +232,50 @@ PreferencesWindow::PreferencesWindow(Gtk::Window& parent, Host host) : m_host(st
     // ── Originals (s014, M10 CP3a) ───────────────────────────────────────────
     {
         auto* p = page("originals", "Originals", "user-trash-symbolic");
+        // s015 (M10 CP3b, Scott: "originals in a container").
+        auto* g0 = group(*p, "Where kept originals live",
+                         "In a container, seal-done and Samson Trash are locked away with it. While it is locked, a "
+                         "newly sealed original waits (hidden) and is filed the next time it is open.");
+        auto names = Gtk::StringList::create({});
+        auto files = std::make_shared<std::vector<std::string>>();
+        auto* in = Gtk::make_managed<Gtk::DropDown>(names);
+        in->set_valign(Gtk::Align::CENTER);
+        in->set_name("prefs.originals_container");
+        in->property_selected().signal_changed().connect([this, in, files] {
+            if (m_loading) return;
+            const auto i = in->get_selected();
+            const std::string f = i > 0 && i <= files->size() ? (*files)[i - 1] : std::string();
+            save([&](Settings& s) { s.originals_container = f; });
+            if (f.empty()) { status("Kept originals stay in the Samson folder (seal-done)."); return; }
+            const auto hp = originals::paths_now();
+            const auto older = originals::older_count(hp);
+            status("Kept originals now live in " + originals::box_name(hp) +
+                   (hp.locked ? " -- it is locked: new originals wait until it is open." : ".") +
+                   (older ? " " + std::to_string(older) + " older item(s) in " + tilde(hp.root) +
+                                " move in with File Them on the Trash page."
+                          : std::string()));
+        });
+        m_refresh.push_back([this, in, names, files] {
+            files->clear();
+            std::vector<Glib::ustring> rows{"The Samson folder (no container)"};
+            guint pick = 0;
+            try {
+                const auto list = container::List::load(container::List::default_path());   // a local: files() is a member
+                for (const auto& f : list.files()) {
+                    files->push_back(f.string());
+                    rows.push_back(f.stem().string() + "  (" + tilde(f) + ")");
+                    if (f.string() == m_s.originals_container) pick = static_cast<guint>(files->size());
+                }
+            } catch (...) {}
+            if (!m_s.originals_container.empty() && !pick) {   // named, but no longer on the Containers page
+                files->push_back(m_s.originals_container);
+                rows.push_back(fs::path(m_s.originals_container).stem().string() + "  (not listed)");
+                pick = static_cast<guint>(files->size());
+            }
+            names->splice(0, names->get_n_items(), rows);
+            in->set_selected(pick);
+        });
+        row(*g0, "Keep originals in", "a container from the Containers page (New Container… makes one)", *in);
         auto* g = group(*p, "After every check passes",
                         "An original goes only when it is unchanged since it was sealed, a Deep Check passed, and the "
                         "second home holds a copy of the sealed file.");

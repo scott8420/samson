@@ -18,6 +18,8 @@
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace c = samson::catalog;
 namespace o = samson::originals;
@@ -350,6 +352,249 @@ int main() {
         auto cat = c::Catalog::open(CP, *ka, rs);
         check("relocate again: nothing to change", cat.relocate(HP.root, to) == 0);
         check("a prefix that only looks alike is left alone", cat.relocate(T / "moved/Sam", T / "x") == 0);
+    }
+
+    // ── s015 (M10 CP3b): kept originals inside a container ──────────────────
+    // The "container" is a folder on /dev/shm (another filesystem, as a
+    // mounted LUKS2 container is), so every move here is a real copy across
+    // drives: dates kept, compared, then the source removed.
+    std::cout << "s015: kept originals in a container\n";
+    {
+        const fs::path R = T / "c015/Samson";
+        const fs::path SHM = fs::path("/dev/shm") / ("samson_selftest_" + std::to_string(::getpid()));
+        fs::remove_all(SHM);
+        const fs::path M1 = SHM / "Originals", M2 = SHM / "Originals1";
+        fs::create_directories(M1);
+        const std::string box = (T / "Originals.samson").string();
+        const h::Paths base = h::paths_at(R);
+        h::ensure(base);
+        auto entry_of = [&](const fs::path& sealed) {
+            auto cat = c::Catalog::open(CP, *ka, rs);
+            for (const auto& e : o::items_for(cat)) if (e.sealed == sealed.string()) return e;
+            return c::Entry{};
+        };
+
+        check("no container named: as before", o::paths_with(base, "", {}).done == R / "seal-done" &&
+                                                    o::paths_with(base, "", {}).trash == R / "trash" &&
+                                                    !o::paths_with(base, "", {}).locked);
+        const auto L = o::paths_with(base, box, {});
+        check("named, locked: originals wait in .waiting", L.locked && L.arrive() == R / ".waiting" &&
+                                                               o::box_name(L) == "Originals");
+
+        // Sealed while it is locked: the original waits, its entry beside it.
+        put(T / "c015/in/letter.txt", "dear Scott");
+        put(T / "c015/in/Receipts/a.pdf", "receipt a");
+        put(T / "c015/in/Receipts/sub/b.pdf", "receipt b");
+        fs::last_write_time(T / "c015/in/Receipts/a.pdf", fs::file_time_type::clock::now() - std::chrono::hours(500));
+        const auto w1 = h::process(T / "c015/in/letter.txt", L, rs, "right-click");
+        const auto w2 = h::process(T / "c015/in/Receipts", L, rs, "right-click");
+        check("sealed while locked: the original waits", w1.ok && w2.ok && w1.waits && w2.waits &&
+                                                            w1.kept == R / ".waiting/letter.txt" && fs::exists(w2.kept),
+              w1.why + w2.why);
+        check("... with its catalog entry beside it", fs::exists(h::entry_for(L, w1.kept)) && fs::exists(h::entry_for(L, w2.kept)));
+        check(".waiting is private (0700)",
+              (fs::status(R / ".waiting").permissions() & fs::perms::all) == fs::perms::owner_all);
+        check("o::waiting lists the two", o::waiting(L).size() == 2);
+        {
+            const auto e = entry_of(w1.out);
+            std::map<std::string, c::Check> none;
+            const auto r = o::judge(e, none, std::nullopt, L);
+            check("the catalog says Kept = .waiting; the gate: waiting", e.kept == w1.kept.string() && r.verdict == o::Verdict::Waiting,
+                  e.kept + " / " + o::words(r.verdict));
+        }
+        check("locked: Samson Trash lists nothing, refuses a move",
+              o::trash_list(L).empty() && !o::to_trash(w1.kept, c::Entry{}, 1, L).empty());
+        check("locked: nothing filed", o::file_waiting(L, rs).filed == 0 && fs::exists(w1.kept));
+
+        // Opened: file them.
+        put(M1 / "seal-done/letter.txt", "an older letter");   // a name already taken there
+        const auto O = o::paths_with(base, box, M1);
+        check("open: seal-done and trash inside the container", !O.locked && O.done == M1 / "seal-done" &&
+                                                                    O.trash == M1 / "trash" && O.arrive() == O.done);
+        const auto fr = o::file_waiting(O, rs);
+        check("filed 2 across drives, no problems", fr.filed == 2 && fr.problems.empty() && fr.catalog.empty(),
+              fr.problems.empty() ? fr.catalog : fr.problems.front());
+        check("... .waiting is empty, the entries gone", o::waiting(O).empty() && !fs::exists(h::entry_for(L, w1.kept)));
+        check("a taken name: \"letter (2).txt\", the old one untouched",
+              slurp(M1 / "seal-done/letter (2).txt") == "dear Scott" && slurp(M1 / "seal-done/letter.txt") == "an older letter");
+        {
+            const auto e1 = entry_of(w1.out), e2 = entry_of(w2.out);
+            check("the catalog: Kept = inside the container", e1.kept == (M1 / "seal-done/letter (2).txt").string() &&
+                                                                 e2.kept == (M1 / "seal-done/Receipts").string(),
+                  e1.kept + " / " + e2.kept);
+            check("the folder came across whole, dates kept (the gate's listing matches)",
+                  o::folder_differs(M1 / "seal-done/Receipts", e2.members).empty(),
+                  o::folder_differs(M1 / "seal-done/Receipts", e2.members));
+            check("the file's bytes: the SHA-256 taken at the seal", o::sha256_file(M1 / "seal-done/letter (2).txt") == e1.sha256);
+            check("the same id as before (one item, recorded again)", e1.id == entry_of(w1.out).id && !e1.id.empty());
+            // The gate inside the container: Deep Check + the second home, then Samson Trash -- one rename inside it.
+            const auto dr = c::health::deep(e1, *kb);
+            c::record_check(CP, dr, rs);
+            const fs::path H2 = T / "c015/home2";
+            fs::create_directories(H2);
+            std::map<std::string, c::Check> dp;
+            { auto cat = c::Catalog::open(CP, *ka, rs); dp = cat.last_checks(true); }
+            o::mirror(H2, false, O);
+            const auto cr = o::clean({entry_of(w1.out)}, dp, H2, O);
+            check("open: the gate passes, to Samson Trash inside the container",
+                  dr.ok && cr.trashed == 1 && o::trash_list(O).size() == 1 &&
+                      o::trash_list(O)[0].slot.parent_path() == M1 / "trash" && !fs::exists(M1 / "seal-done/letter (2).txt"),
+                  cr.problems.empty() ? "" : cr.problems.front());
+            check("put back: into the container's seal-done", o::put_back(o::trash_list(O)[0], O).empty() &&
+                                                               slurp(M1 / "seal-done/letter (2).txt") == "dear Scott");
+            // Locked again: the gate says locked, not gone.
+            const auto L2 = o::paths_with(base, box, {});
+            check("locked again: seal-done points where it was mounted", L2.done == M1 / "seal-done");
+            fs::rename(M1, SHM / "away");   // what a locked container looks like: not there
+            const auto r2 = o::judge(e2, dp, H2, L2);
+            check("locked: the gate says \"in a locked container\", not gone", r2.verdict == o::Verdict::Locked, o::words(r2.verdict));
+            fs::rename(SHM / "away", M1);
+        }
+
+        // Open, sealing now: the original goes straight in.
+        put(T / "c015/in/now.txt", "sealed while open");
+        const auto n1 = h::process(T / "c015/in/now.txt", O, rs, "right-click");
+        check("open: a new original goes straight into the container", n1.ok && !n1.waits &&
+                                                                          n1.kept == M1 / "seal-done/now.txt" &&
+                                                                          !fs::exists(T / "c015/in/now.txt"), n1.why);
+
+        // From before the container: <Samson>/seal-done and /trash move in, the catalog told.
+        put(T / "c015/in/old.txt", "kept before s015");
+        put(T / "c015/in/older.txt", "trashed before s015");
+        const auto b1 = h::process(T / "c015/in/old.txt", base, rs, "right-click");
+        const auto b2 = h::process(T / "c015/in/older.txt", base, rs, "right-click");
+        check("before: two kept in <Samson>/seal-done", b1.ok && b2.ok && b1.kept == R / "seal-done/old.txt");
+        check("... one moved to the old Samson Trash", o::to_trash(b2.kept, entry_of(b2.out), 19, base).empty());
+        check("older_count: 1 kept + 1 trash item", o::older_count(O) == 2, std::to_string(o::older_count(O)));
+        {
+            auto cat = c::Catalog::open(CP, *ka, rs);
+            const auto fo = o::file_older(O);
+            const auto told = o::tell_catalog(O, cat);
+            check("file_older: 1 original + 1 trash item in, no problems", fo.filed == 1 && fo.trash == 1 && fo.problems.empty() &&
+                                                                              told.empty(),
+                  fo.problems.empty() ? told : fo.problems.front());
+        }
+        check("... the old folders are gone (they were empty)", !fs::exists(R / "seal-done") && !fs::exists(R / "trash"));
+        check("... the catalog says the new Kept", entry_of(b1.out).kept == (M1 / "seal-done/old.txt").string(),
+              entry_of(b1.out).kept);
+        {
+            const auto tl = o::trash_list(O);
+            const bool ok = tl.size() == 1 && tl[0].from == (M1 / "seal-done/older.txt").string();
+            check("... the trash item's From now inside the container", ok, tl.empty() ? "" : tl[0].from);
+            check("... and it puts back there", ok && o::put_back(tl[0], O).empty() && fs::exists(M1 / "seal-done/older.txt"));
+        }
+        check("older_count: 0 now", o::older_count(O) == 0);
+
+        // Mounted somewhere else next time: the catalog follows.
+        fs::rename(M1, M2);
+        const auto O2 = o::paths_with(base, box, M2);
+        check("mounted elsewhere: seen", o::mount_moved(O2) && O2.done == M2 / "seal-done");
+        {
+            auto cat = c::Catalog::open(CP, *ka, rs);
+            const auto fo = o::file_older(O2);
+            check("... still seen as moved until the catalog is told", o::mount_moved(O2) && fo.moved.empty());
+            const auto told = o::tell_catalog(O2, cat);
+            check("file_older + tell_catalog relocate the Kept places", told.empty() && fo.problems.empty(), told);
+        }
+        check("... every Kept now under the new mount", entry_of(b1.out).kept == (M2 / "seal-done/old.txt").string() &&
+                                                           entry_of(w2.out).kept == (M2 / "seal-done/Receipts").string());
+        check("... and it is not seen as moved again", !o::mount_moved(O2));
+
+        std::cout << "s015 review fixes\n";
+        {
+            // #1: a name taken meanwhile is never written over -- nor deleted.
+            const fs::path D = SHM / "collide";
+            fs::create_directories(D);
+            put(D / "x.txt", "someone else's");
+            put(T / "c015/col/x.txt", "mine");
+            fs::path to = D / "x.txt";
+            std::string why;
+            const bool moved = h::move_original(T / "c015/col/x.txt", to, why);
+            check("across drives onto a taken name: \"x (2).txt\", the other untouched",
+                  moved && to == D / "x (2).txt" && slurp(D / "x.txt") == "someone else's" && slurp(to) == "mine", why);
+            put(T / "c015/col/y.txt", "mine too");
+            put(T / "c015/col/dst/y.txt", "already here");
+            fs::path to2 = T / "c015/col/dst/y.txt";
+            const bool moved2 = h::move_original(T / "c015/col/y.txt", to2, why);
+            check("same drive onto a taken name: \"y (2).txt\", never over it",
+                  moved2 && to2 == T / "c015/col/dst/y (2).txt" && slurp(T / "c015/col/dst/y.txt") == "already here");
+            bool hidden_left = false;
+            for (const auto& d : fs::directory_iterator(D)) hidden_left |= d.path().filename().string().rfind(".samson-", 0) == 0;
+            check("no hidden copy left behind", !hidden_left);
+            // #2: a folder holding a fifo moves (the fifo is not kept, not counted).
+            fs::create_directories(T / "c015/col/Pipes");
+            put(T / "c015/col/Pipes/a.txt", "a");
+            ::mkfifo((T / "c015/col/Pipes/fifo").c_str(), 0600);
+            fs::path to3 = D / "Pipes";
+            check("a folder with a fifo moves across drives", h::move_original(T / "c015/col/Pipes", to3, why) &&
+                                                                  slurp(to3 / "a.txt") == "a" && !fs::exists(T / "c015/col/Pipes"), why);
+        }
+        {
+            // #8 + #9: a dotfile waits and is filed; with no container named any
+            // more, what waits goes to the Samson folder's seal-done.
+            put(T / "c015/in/.env", "SECRET=1");
+            const auto L3 = o::paths_with(base, box, {});
+            const auto d1 = h::process(T / "c015/in/.env", L3, rs, "right-click");
+            check("a dotfile waits", d1.ok && d1.waits && o::waiting(L3).size() == 1, d1.why);
+            const auto none = o::paths_with(base, "", {});
+            const auto fr = o::file_waiting(none, rs);
+            check("no container any more: filed into <Samson>/seal-done", fr.filed == 1 && slurp(R / "seal-done/.env") == "SECRET=1");
+            check("... and the catalog says so", entry_of(d1.out).kept == (R / "seal-done/.env").string(), entry_of(d1.out).kept);
+            fs::remove_all(R / "seal-done");
+        }
+        {
+            // #7: filing cut short after the move -- the ".to" finishes it.
+            put(T / "c015/in/cut.txt", "cut short");
+            const auto L4 = o::paths_with(base, box, {});
+            const auto c1 = h::process(T / "c015/in/cut.txt", L4, rs, "right-click");
+            const fs::path ef = h::entry_for(L4, c1.kept);
+            fs::path now = M2 / "seal-done/cut.txt";
+            std::string why;
+            h::move_original(c1.kept, now, why);                 // the move happened...
+            put(fs::path(ef.string() + ".to"), now.string());    // ...the catalog was never told
+            const auto fr = o::file_waiting(o::paths_with(base, box, M2), rs);
+            check("a filing cut short is finished: the catalog told, the entry gone",
+                  entry_of(c1.out).kept == now.string() && !fs::exists(ef) && !fs::exists(ef.string() + ".to"),
+                  entry_of(c1.out).kept);
+            // #6: the Samson folder moved while it waited -- the entry's places follow.
+            put(T / "c015/in/moved.txt", "moved root");
+            const auto m1 = h::process(T / "c015/in/moved.txt", L4, rs, "right-click");
+            const fs::path ef2 = h::entry_for(L4, m1.kept);
+            std::string j = slurp(ef2);
+            for (std::size_t at; (at = j.find(R.string())) != std::string::npos;) j.replace(at, R.string().size(), "/old/Samson");
+            put(ef2, j);
+            o::file_waiting(o::paths_with(base, box, M2), rs);
+            check("a stale entry (the Samson folder moved): sealed place rebased", entry_of(m1.out).sealed == m1.out.string() &&
+                                                                                       entry_of(m1.out).kept == (M2 / "seal-done/moved.txt").string(),
+                  entry_of(m1.out).sealed);
+        }
+        {
+            // #5: open at Originals1, items filed there; next time at Originals again.
+            put(T / "c015/in/second.txt", "filed at the second mount");
+            const auto at2 = o::paths_with(base, box, M2);
+            const auto s1 = h::process(T / "c015/in/second.txt", at2, rs, "right-click");
+            check("open at the second mount: straight in there", s1.ok && entry_of(s1.out).kept == (M2 / "seal-done/second.txt").string());
+            fs::rename(M2, M1);
+            const auto at1 = o::paths_with(base, box, M1);
+            check("back at the first mount: the catalog has something to be told", o::mount_moved(at1));
+            {
+                auto cat = c::Catalog::open(CP, *ka, rs);
+                check("told", o::tell_catalog(at1, cat).empty());
+            }
+            check("... the item filed at the second mount now under the first",
+                  entry_of(s1.out).kept == (M1 / "seal-done/second.txt").string() && fs::exists(entry_of(s1.out).kept),
+                  entry_of(s1.out).kept);
+            check("... and nothing left to tell", !o::mount_moved(at1));
+            fs::rename(M1, M2);
+            { auto cat = c::Catalog::open(CP, *ka, rs); o::paths_with(base, box, M2); o::tell_catalog(o::paths_with(base, box, M2), cat); }
+        }
+
+        // hot::ensure with the container locked makes no seal-done anywhere.
+        fs::remove_all(T / "c015/fresh");
+        auto F = o::paths_with(h::paths_at(T / "c015/fresh"), box, {});
+        h::ensure(F);
+        check("ensure, locked: seal/ sealed/ made, no seal-done", fs::exists(F.seal) && !fs::exists(T / "c015/fresh/seal-done"));
+        fs::remove_all(SHM);
     }
 
     std::cout << g_pass << " pass / " << g_fail << " fail\n";

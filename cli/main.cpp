@@ -28,7 +28,7 @@
 //   samson-cli catalog lock              (ends the lease)
 //   samson-cli catalog search WORD... | list | peek ID|NAME   (under the lease; --yubikey / --recovery
 //                                         reads once without leasing)
-//   samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised
+//   samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised | file
 //                                        (s014, M10: removing originals; the second home)
 //   samson-cli catalog scan DIR...       (older sealed files: name, size, date, where -- no key)
 //   samson-cli hot status                (M6: the hot folder -- folders, files waiting, samsond running?)
@@ -846,10 +846,15 @@ int container_add(const Args& a, bool add) {
 
 // ── hot folder (M6) ─────────────────────────────────────────────────────────
 int hot_status() {
-    const auto p = samson::hot::default_paths();
+    const auto p = samson::originals::paths_now();
     std::cout << "drop files in   " << p.seal.string() << "\n"
               << "sealed into     " << p.sealed.string() << "\n"
-              << "originals kept  " << p.done.string() << "\n";
+              << "originals kept  " << p.done.string()
+              << (p.box.empty() ? "" : p.locked ? "   (in " + samson::originals::box_name(p) + " -- LOCKED)"
+                                                : "   (in " + samson::originals::box_name(p) + ", open)") << "\n";
+    if (const auto w = samson::originals::waiting(p); !w.empty())
+        std::cout << "originals wait  " << w.size() << "  -- open " << samson::originals::box_name(p)
+                  << " to file them (samsond does it; or samson-cli originals file)\n";
     if (!fs::exists(p.seal)) { std::cout << "(not made yet -- samsond makes them when it starts)\n"; }
     else { const auto n = samson::hot::Watcher(p).waiting(); std::cout << "waiting         " << n << (n == 1 ? " item" : " items") << "\n"; }
     std::string state = "unknown";
@@ -864,7 +869,7 @@ int hot_status() {
 
 int hot_seal(Ctx& c, const Args& a) {
     if (a.pos.size() < 3) throw std::runtime_error("hot seal PATH...");
-    const auto p = samson::hot::default_paths();
+    const auto p = samson::originals::paths_now();   // s015: the originals container, open or locked
     const auto rs = c.ring.recipients();
     v::check_policy(rs);
     samson::hot::ensure(p);
@@ -874,6 +879,11 @@ int hot_seal(Ctx& c, const Args& a) {
         std::error_code ec;
         if (samson::hot::inside_root(in, p)) {
             ++bad; std::cerr << "FAILED  " << in.string() << ": already in " << p.root.string() << " (the hot folder seals what is in seal/)\n";
+            continue;
+        }
+        if (!p.box.empty() && !p.locked && (samson::hot::inside_root(in, samson::hot::paths_at(p.done)) ||
+                                            samson::hot::inside_root(in, samson::hot::paths_at(p.trash)))) {
+            ++bad; std::cerr << "FAILED  " << in.string() << ": a kept original -- already sealed by Samson\n";
             continue;
         }
         const auto st = fs::symlink_status(in, ec);
@@ -888,6 +898,7 @@ int hot_seal(Ctx& c, const Args& a) {
         const auto r = samson::hot::process(in, p, rs, "right-click");
         if (r.ok) {
             std::cout << "sealed  " << r.out.string() << "  (checked)\n" << "kept    " << r.kept.string() << "\n";
+            if (r.waits) std::cout << "note    the original waits until " << samson::originals::box_name(p) << " is open\n";
             if (!r.why.empty()) std::cout << "note    " << r.why << "\n";
             if (!r.catalog.empty()) std::cout << "note    not in the catalog: " << r.catalog << "\n";
         } else {
@@ -1143,7 +1154,10 @@ int originals_review(Ctx& c, const Args& a) {
     std::map<std::string, cat::Check> deep;
     const auto items = originals_items(c, a, deep);
     const auto home = org::second_home();
-    const auto rs = org::review(items, deep, home);
+    const auto hp = org::paths_now();
+    if (!hp.box.empty())
+        std::cout << "kept in " << org::box_name(hp) << (hp.locked ? " -- LOCKED (open it to look at its originals)" : " (open)") << "\n";
+    const auto rs = org::review(items, deep, home, hp);
     std::size_t ready = 0, waiting = 0;
     std::uint64_t bytes = 0;
     for (const auto& r : rs) {
@@ -1187,6 +1201,10 @@ std::vector<org::TrashItem> trash_pick(const Args& a, std::size_t from) {
 }
 
 int originals_trash() {
+    if (const auto hp = org::paths_now(); hp.locked) {
+        std::cout << "Samson Trash is inside " << org::box_name(hp) << ", which is locked -- open it to look\n";
+        return 0;
+    }
     const auto all = org::trash_list();
     std::uint64_t bytes = 0;
     for (const auto& t : all) {
@@ -1251,6 +1269,43 @@ void auto_trash_after_deep(Ctx& c, const Args& a, const std::set<std::string>& c
                              << ")  -- samson-cli originals trash\n";
 }
 
+// s015 (M10 CP3b): file what waits, and what is still in <Samson>/seal-done
+// from before the container (that part needs the catalog -- it is told).
+int originals_file(Ctx& c, const Args& a) {
+    const auto hp = org::paths_now();
+    if (hp.box.empty() && org::waiting(hp).empty()) {
+        std::cout << "no originals container -- Preferences -> Originals -> Keep originals in\n";
+        return 0;
+    }
+    if (hp.locked) {
+        std::cout << org::box_name(hp) << " is locked -- open it first (samson-cli container open " << hp.box << ")\n";
+        return 1;
+    }
+    const auto rs = c.ring.recipients();
+    v::check_policy(rs);
+    int bad = 0;
+    const auto w = org::file_waiting(hp, rs);
+    for (const auto& p : w.problems) { std::cout << "PROBLEM " << p << "\n"; ++bad; }
+    if (!w.catalog.empty()) std::cout << "note    the catalog: " << w.catalog << "\n";
+    std::size_t filed = w.filed, trash = 0;
+    std::uint64_t bytes = w.bytes;
+    if (org::older_count(hp) || org::mount_moved(hp)) {
+        const auto p = cat::default_paths();
+        const auto k = cat::load_key(p);
+        const v::Identity* reader = catalog_reader(c, a, k);
+        auto db = cat::Catalog::open(p, *reader, rs);
+        const auto o = org::file_older(hp);
+        for (const auto& x : o.problems) { std::cout << "PROBLEM " << x << "\n"; ++bad; }
+        if (const auto told = org::tell_catalog(hp, db); !told.empty()) { std::cout << "PROBLEM the catalog: " << told << "\n"; ++bad; }
+        filed += o.filed;
+        trash = o.trash;
+        bytes += o.bytes;
+    }
+    std::cout << filed << " original(s)" << (trash ? " and " + std::to_string(trash) + " Samson Trash item(s)" : "")
+              << " filed in " << org::box_name(hp) << " (" << human(bytes) << ")  -- " << hp.done.string() << "\n";
+    return bad ? 1 : 0;
+}
+
 int originals_revised(Ctx& c, const Args& a) {
     std::map<std::string, cat::Check> deep;
     const auto items = originals_items(c, a, deep);
@@ -1282,6 +1337,7 @@ int settings_cmd(const Args& a) {
         {"lease", s.lease},                            {"due_days", std::to_string(s.due_days)},
         {"auto_trash", s.auto_trash ? "true" : "false"}, {"empty_trash_days", std::to_string(s.empty_trash_days)},
         {"mirror_after_seal", s.mirror_after_seal ? "true" : "false"},
+        {"originals_container", s.originals_container},
         {"style", s.style}, {"accent", s.accent}, {"cards", s.cards}};
     const std::string sub = a.pos.size() > 1 ? a.pos[1] : "";
     if (sub == "path") { std::cout << pf::file().string() << "\n"; return 0; }
@@ -1313,6 +1369,7 @@ int usage() {
         "samson-cli settings [get KEY | path]   (s014: Preferences, as the window saved them)\n"
         "samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised   (s014, M10)\n"
         "samson-cli originals trash | put-back NAME... | delete NAME... [--yes] | empty [--older DAYS] [--yes]   (Samson Trash)\n"
+        "samson-cli originals file                 (s015) the originals container open: file what waits, and older ones\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -1379,6 +1436,7 @@ int main(int argc, char** argv) {
             if (sub == "mirror") return originals_mirror(a);
             if (sub == "clean") return originals_clean(c, a);
             if (sub == "revised") return originals_revised(c, a);
+            if (sub == "file") return originals_file(c, a);
             if (sub == "trash") return originals_trash();
             if (sub == "put-back") return originals_put_back(a);
             if (sub == "delete") return originals_delete(a);

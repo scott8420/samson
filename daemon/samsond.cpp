@@ -24,6 +24,7 @@
 #include "hot/Hot.hpp"
 #include "prefs/Settings.hpp"
 #include "originals/Originals.hpp"
+#include "container/Container.hpp"
 #include "vault/Error.hpp"
 #include "vault/Keyring.hpp"
 #include "vault/Seal.hpp"
@@ -144,6 +145,62 @@ struct Daemon {
 
     Daemon(hot::Paths p, fs::path k) : paths(p), keyring(std::move(k)), watcher(std::move(p)) {}
 
+    // s015 (M10 CP3b): where originals go NOW -- inside the originals
+    // container when Preferences names one (open), or .waiting (locked).
+    std::unique_ptr<samson::container::Udisks> udisks;
+    hot::Paths place() {
+        if (prefs::load().originals_container.empty()) return paths;
+        if (!udisks) { try { udisks = std::make_unique<samson::container::Udisks>(); } catch (...) {} }
+        hot::Paths p = originals::paths_now(udisks.get());
+        if (p.root != paths.root) return paths;   // the Samson folder moved: the window restarts us
+        return p;
+    }
+
+    // The originals container is open (or none is named any more) and
+    // originals wait: file them (no PIN). A filing that failed (the container
+    // full) is not tried again for 10 minutes unless what waits changes --
+    // no copy storm, one notification (s015 review).
+    std::time_t fail_at = 0;
+    std::string fail_sig;
+    void file_round() {
+        std::error_code ec;
+        if (!fs::is_directory(paths.root / ".waiting", ec)) return;
+        const hot::Paths p = place();
+        const auto w = originals::waiting(p);
+        if (w.empty() || p.locked) return;
+        std::string sig = p.done.string();
+        for (const auto& x : w) sig += "|" + x.filename().string();
+        const std::time_t now = std::time(nullptr);
+        if (sig == fail_sig && now - fail_at < 600) return;
+        std::vector<v::Recipient> rs;
+        try { rs = v::Keyring::load(keyring).recipients(); v::check_policy(rs); }
+        catch (const std::exception&) { return; }   // the batch says so when it matters
+        const auto r = originals::file_waiting(p, rs);
+        if (!r.filed && r.problems.empty()) return;   // another filer has them
+        const auto st = prefs::load();
+        if (r.filed) {
+            log("filed " + std::to_string(r.filed) + " original(s)" + (p.box.empty() ? "" : " in the originals container") +
+                (r.catalog.empty() ? "" : " -- catalog: " + r.catalog));
+            if (st.notify)
+                notify("Filed " + std::to_string(r.filed) + (r.filed == 1 ? " original" : " originals") + " in " +
+                           originals::box_name(p),
+                       p.box.empty() ? std::string("They waited for a container; they are in Samson/seal-done now.")
+                                     : std::string("They waited while it was locked; they are in its seal-done now."));
+        }
+        if (!r.problems.empty()) {
+            log(std::to_string(r.problems.size()) + " original(s) could not be filed");
+            const bool again = sig == fail_sig;
+            fail_sig = sig;
+            fail_at = now;
+            if (!again)
+                notify("Could not file " + std::to_string(r.problems.size()) + " original(s) in " + originals::box_name(p),
+                       (st.notify_names ? r.problems.front() + "\n" : std::string()) +
+                           "They still wait. Is it full? Grow it on the Containers page.");
+        } else {
+            fail_sig.clear();
+        }
+    }
+
     // What the tile shows. Cheap: the keyring is a small JSON file.
     void publish(bool sealing = false) {
         if (!bus) return;
@@ -166,7 +223,7 @@ struct Daemon {
         last_housekeeping = now;
         const auto st = prefs::load();
         if (st.empty_trash_days <= 0) return;
-        const auto r = originals::empty_trash(st.empty_trash_days, paths);
+        const auto r = originals::empty_trash(st.empty_trash_days, place());
         if (r.removed || !r.problems.empty())
             log("Samson Trash: " + std::to_string(r.removed) + " older than " + std::to_string(st.empty_trash_days) +
                 " days deleted for good" + (r.problems.empty() ? "" : ", " + std::to_string(r.problems.size()) + " could not be"));
@@ -216,16 +273,18 @@ struct Daemon {
         blocked = false;
 
         std::vector<fs::path> done, bad;
-        std::size_t nfiles = 0, nfolders = 0, uncataloged = 0;
+        std::size_t nfiles = 0, nfolders = 0, uncataloged = 0, waits = 0;
+        const hot::Paths here = place();   // s015: the originals container open, or originals wait
         std::string why, catalog_why;
         publish(true);
         for (const auto& f : ready) {
             if (g_stop) break;
             std::error_code ec;
             const bool folder = fs::is_directory(fs::symlink_status(f, ec));
-            const auto r = hot::process(f, paths, rs);
+            const auto r = hot::process(f, here, rs);
             if (r.ok) {
                 done.push_back(r.out);
+                if (r.waits) ++waits;
                 (folder ? nfolders : nfiles)++;
                 if (!r.catalog.empty()) { ++uncataloged; if (catalog_why.empty()) catalog_why = r.catalog; }
             }
@@ -236,10 +295,17 @@ struct Daemon {
             }
         }
         if (!done.empty()) {
+            // s015: where the originals went, in words.
+            const std::string kept =
+                waits ? std::string(waits == done.size() ? "The originals wait" : std::to_string(waits) + " of the originals wait") +
+                            " until " + originals::box_name(here) + " is open -- open it to file them."
+                      : here.box.empty() ? std::string("Originals moved to Samson/seal-done.")
+                                         : "Originals moved into " + originals::box_name(here) + ".";
             if (st.notify)   // Preferences -> Sealing (failures and waits always say so)
                 notify("Sealed " + hot::items_word(nfiles, nfolders),
-                       st.notify_names ? "In Samson/sealed:\n" + names(done, paths.sealed) + "\nOriginals moved to Samson/seal-done."
-                                       : "In Samson/sealed; the originals moved to Samson/seal-done.");
+                       st.notify_names ? "In Samson/sealed:\n" + names(done, paths.sealed) + "\n" + kept
+                                       : "In Samson/sealed. " + kept);
+            if (waits) log(std::to_string(waits) + " original(s) wait for the originals container (locked)");
             log("sealed and proved " + hot::items_word(nfiles, nfolders));
             // The catalog's own messages name no sealed file (only its inbox).
             if (uncataloged) log("catalog: " + std::to_string(uncataloged) + " entr" + (uncataloged == 1 ? "y" : "ies") +
@@ -288,7 +354,7 @@ int main(int argc, char** argv) {
     if (keyring.empty()) keyring = v::Keyring::default_path();
 
     Daemon d(hot::default_paths(), keyring);
-    try { hot::ensure(d.paths); }
+    try { hot::ensure(d.place()); }   // s015: no seal-done outside a named originals container
     catch (const std::exception& e) { log(std::string("cannot make the hot folders: ") + e.what()); return 1; }
 
     if (once) {
@@ -296,6 +362,7 @@ int main(int argc, char** argv) {
         d.settle_fixed = true;
         d.housekeeping();
         d.batch();
+        d.file_round();
         if (d.blocked) return 3;
         return d.failures ? 1 : 0;
     }
@@ -344,6 +411,7 @@ int main(int argc, char** argv) {
             if (any) dirty = true;
         }
         d.housekeeping();   // s014 CP3a: Samson Trash's age limit (at most hourly)
+        d.file_round();     // s015: originals waiting + the container open -> filed
         if (!dirty && !d.watcher.pending() && !d.blocked) { d.publish(); continue; }
         dirty = false;
         d.batch();

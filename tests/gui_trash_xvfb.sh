@@ -71,7 +71,7 @@ chk "the sealed files untouched" bash -c "ls '$W/Samson/sealed/'*.smsn | wc -l |
 
 echo "-- Preferences -> Originals --"
 xdotool key ctrl+comma; sleep 1.2; click 60 231; shot 08-prefs-originals
-click 770 204 1
+click 770 388 1
 chk "auto_trash off in settings.json" grep -q '"auto_trash": false' $W/config/samson/settings.json
 xdotool key ctrl+q; sleep 1.5
 chk "no GTK warnings" bash -c "! grep -q 'Gtk-WARNING\|Gtk-CRITICAL' $W/app.log"

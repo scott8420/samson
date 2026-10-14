@@ -283,6 +283,8 @@ const char* words(Verdict v) {
         case Verdict::NoCopy:      return "no copy in the second home";
         case Verdict::CopyDiffers: return "the copy in the second home differs";
         case Verdict::SealGone:    return "the sealed file is missing";
+        case Verdict::Waiting:     return "waiting to be filed";
+        case Verdict::Locked:      return "in a locked container";
     }
     return "?";
 }
@@ -292,7 +294,15 @@ Review judge(const catalog::Entry& e, const std::map<std::string, catalog::Check
     Review r;
     r.item = e;
     std::error_code ec;
-    if (e.kept.empty() || e.kind == "archive" || !under(e.kept, hp.done)) { r.verdict = Verdict::NotKept; return r; }
+    if (e.kept.empty() || e.kind == "archive") { r.verdict = Verdict::NotKept; return r; }
+    // s015: waiting for the originals container, or inside it while it is locked.
+    if (!hp.box.empty() && under(e.kept, hp.waiting)) {
+        r.verdict = Verdict::Waiting;
+        r.why = "open " + box_name(hp) + " to file it";
+        return r;
+    }
+    if (!under(e.kept, hp.done)) { r.verdict = Verdict::NotKept; return r; }
+    if (hp.locked) { r.verdict = Verdict::Locked; r.why = "open " + box_name(hp); return r; }
     const fs::path kept = e.kept;
     if (!fs::exists(fs::symlink_status(kept, ec))) { r.verdict = Verdict::Gone; r.why = e.kept; return r; }
     r.bytes = bytes_on_disk(kept);
@@ -343,7 +353,8 @@ CleanResult clean(const std::vector<catalog::Entry>& items, const std::map<std::
         if (stopped(stop)) { c.stopped = true; break; }
         if (e.kept.empty() || !seen.insert(canon(e.kept).string()).second) continue;
         const auto r = judge(e, deep, home, hp, progress, stop);   // again, now -- never an old verdict
-        if (r.verdict == Verdict::NotKept || r.verdict == Verdict::Gone) continue;
+        if (r.verdict == Verdict::NotKept || r.verdict == Verdict::Gone || r.verdict == Verdict::Waiting ||
+            r.verdict == Verdict::Locked) continue;
         if (r.verdict != Verdict::Ready) {
             if (stopped(stop)) { c.stopped = true; break; }
             ++c.refused;
@@ -362,11 +373,12 @@ CleanResult clean(const std::vector<catalog::Entry>& items, const std::map<std::
 }
 
 // ── Samson Trash ────────────────────────────────────────────────────────────
-fs::path trash_dir(const hot::Paths& hp) { return hp.root / "trash"; }
+fs::path trash_dir(const hot::Paths& hp) { return hp.trash.empty() ? hp.root / "trash" : hp.trash; }
 
 std::vector<TrashItem> trash_list(const hot::Paths& hp) {
     std::vector<TrashItem> out;
     std::error_code ec;
+    if (hp.locked) return out;   // s015: inside the locked container -- nothing to list
     for (const auto& d : fs::directory_iterator(trash_dir(hp), ec)) {
         if (!d.is_directory()) continue;
         TrashItem t;
@@ -397,6 +409,7 @@ std::vector<TrashItem> trash_list(const hot::Paths& hp) {
 
 std::string to_trash(const fs::path& original, const catalog::Entry& e, std::uint64_t bytes, const hot::Paths& hp) {
     std::error_code ec;
+    if (hp.locked) return box_name(hp) + " is locked";
     if (!fs::exists(fs::symlink_status(original, ec))) return "it is not there";
     char stamp[48];
     struct timespec ts{};
@@ -426,6 +439,7 @@ std::string to_trash(const fs::path& original, const catalog::Entry& e, std::uin
 
 std::string put_back(const TrashItem& t, const hot::Paths& hp) {
     std::error_code ec;
+    if (hp.locked) return box_name(hp) + " is locked";
     if (!under(t.slot, trash_dir(hp))) return "not in Samson Trash";
     const fs::path to = t.from.empty() ? hp.done / t.name : fs::path(t.from);
     if (fs::exists(fs::symlink_status(to, ec))) return "something is already at " + to.string();
@@ -437,6 +451,7 @@ std::string put_back(const TrashItem& t, const hot::Paths& hp) {
 
 std::string delete_forever(const TrashItem& t, const hot::Paths& hp) {
     std::error_code ec;
+    if (hp.locked) return box_name(hp) + " is locked";
     if (!under(t.slot, trash_dir(hp)) || canon(t.slot) == canon(trash_dir(hp))) return "not in Samson Trash";
     // Writable first: a read-only folder inside would stop remove_all half way.
     for (fs::recursive_directory_iterator it(t.slot, ec), end; !ec && it != end; it.increment(ec))

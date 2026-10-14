@@ -48,6 +48,10 @@ struct Settings {
     bool auto_trash = true;           // an original that passes the gate goes to Samson Trash by itself
     int  empty_trash_days = 0;        // Samson Trash empties items older than this; 0 = never
     bool mirror_after_seal = false;   // copy each new seal to the second home
+    // s015 (M10 CP3b, Scott: kept originals live in a container): the
+    // container file that holds seal-done/ and Samson Trash. "" = none
+    // (both stay in the Samson folder, as before s015).
+    std::string originals_container;
 
     // ── Appearance ───────────────────────────────────────────────────────────
     std::string style = "system";     // system | light | dark

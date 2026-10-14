@@ -293,7 +293,7 @@ void HealthPage::run(std::vector<cat::Entry> items, bool deep) {  // helper: on 
                 for (auto& e : originals::items_for(*c)) if (want.count(e.sealed)) au->full.push_back(std::move(e));
                 au->deep = c->last_checks(true);
                 au->home = originals::second_home();
-                au->hp = hot::default_paths();
+                au->hp = originals::paths_now();   // s015: inside the originals container
             }
         }
     }

@@ -35,20 +35,76 @@
 #include <string>
 #include <vector>
 
+namespace samson::container { class Udisks; }
+
 namespace samson::originals {
 
 namespace fs = std::filesystem;
+
+// ── where originals live now (s015, M10 CP3b) ───────────────────────────────
+// Scott (s014 14:43): kept originals and Samson Trash live inside a container
+// Samson opens (Preferences -> Originals -> "Keep originals in"). Then:
+//   open    seal-done/ and trash/ at the container's mount
+//   locked  a new original WAITS, hidden, in <Samson folder>/.waiting/ (with
+//           its catalog entry beside it) until the container is next open;
+//           seal-done/ and trash/ point where it was last mounted (so the
+//           gate can say "locked" rather than "gone")
+// No container named: <Samson folder>/seal-done and /trash, as before s015.
+// `u`: an open udisks connection to reuse (samsond); null makes one when a
+// container is named (no bus at all otherwise). Never throws.
+hot::Paths paths_now(container::Udisks* u = nullptr);
+// The same, from a given base (tests): `mount` = where the container is open,
+// "" = locked.
+hot::Paths paths_with(hot::Paths base, const std::string& box, const fs::path& mount);
+// "Originals" -- the container's name for people (its file's stem).
+std::string box_name(const hot::Paths& hp);
+
+// Originals waiting for the container (top-level names in .waiting).
+std::vector<fs::path> waiting(const hot::Paths& hp);
+// Originals still in <Samson folder>/seal-done + items in <Samson folder>/trash
+// from before a container was named (moved by file_older, which needs the catalog).
+std::size_t older_count(const hot::Paths& hp);
+// The catalog has something to be told: another mount seen, or a move not
+// yet told (tell_catalog does it).
+bool mount_moved(const hot::Paths& hp);
+
+struct FileResult {
+    std::size_t filed = 0;            // originals now in the container
+    std::size_t trash = 0;            // Samson Trash items moved in (file_older)
+    std::uint64_t bytes = 0;
+    std::vector<std::string> problems;   // "NAME: why" -- those stay where they were
+    std::string catalog;              // why the catalog was not told, "" = told
+    std::vector<std::pair<fs::path, fs::path>> moved;   // file_older: (was, now) for tell_catalog
+};
+// Not locked: each waiting original moves into hp.done -- the container's
+// seal-done, or the Samson folder's when no container is named any more
+// (copied, compared, then removed from .waiting; a taken name gets " (2)"),
+// and its catalog entry is recorded again with the new Kept place (no PIN:
+// the inbox). A filing cut short (a crash) is finished first. Safe to call
+// from samsond and the window at once (.waiting/.lock).
+FileResult file_waiting(const hot::Paths& hp, const std::vector<vault::Recipient>& rs);
+// From before the container: <Samson folder>/seal-done/* and /trash/* move
+// in (no catalog here -- it may run on a worker). Also: the container
+// mounted somewhere new since last time. `moved` lists every (was, now).
+FileResult file_older(const hot::Paths& hp);
+// Then, on the catalog's own thread: everything written down in
+// originals-place.json -- each other mount the container has had, each
+// (was, now) move not yet told -- relocated; what fails stays written down
+// for next time. "" = all told. Safe to call whenever the catalog is open.
+std::string tell_catalog(const hot::Paths& hp, catalog::Catalog& db);
+// The mount seen last time (originals-place.json), "" if none.
+fs::path last_mount();
 
 // ── the second home ─────────────────────────────────────────────────────────
 // $XDG_CONFIG_HOME/samson/second-home.json  {"folder": "/run/media/user/Backup/Samson"}
 fs::path config_file();
 std::optional<fs::path> second_home();
 // Refuses (std::runtime_error, plain words) a folder inside ~/Samson.
-void set_second_home(const fs::path& dir, const hot::Paths& hp = hot::default_paths());
+void set_second_home(const fs::path& dir, const hot::Paths& hp = paths_now());
 void clear_second_home();
 
 // Where `sealed` (a file under hp.sealed) sits in the second home.
-std::optional<fs::path> copy_of(const fs::path& sealed, const fs::path& home, const hot::Paths& hp = hot::default_paths());
+std::optional<fs::path> copy_of(const fs::path& sealed, const fs::path& home, const hot::Paths& hp = paths_now());
 
 struct MirrorResult {
     std::size_t copied = 0, same = 0, only_there = 0, repaired = 0;
@@ -61,7 +117,7 @@ struct MirrorResult {
 // skipped. Nothing in `home` is ever deleted; `only_there` counts what is
 // there and no longer in sealed/. `verify`: a copy of the same size and date
 // is also read byte for byte, and copied again if it differs (bit rot).
-MirrorResult mirror(const fs::path& home, bool verify = false, const hot::Paths& hp = hot::default_paths(),
+MirrorResult mirror(const fs::path& home, bool verify = false, const hot::Paths& hp = paths_now(),
                     const std::function<void(std::uint64_t)>& progress = {}, const std::atomic<bool>* stop = nullptr);
 
 // What the gate and `revised` read: every file and folder item, newest
@@ -80,6 +136,8 @@ enum class Verdict {
     NoCopy,       // the second home has no copy of the .smsn
     CopyDiffers,  // ... or one that is not byte for byte the same
     SealGone,     // the .smsn itself is missing
+    Waiting,      // s015: waiting to be filed in the originals container
+    Locked,       // s015: in the originals container, which is locked
 };
 const char* words(Verdict v);   // "ready", "changed since sealed", ...
 
@@ -94,11 +152,11 @@ struct Review {
 // Catalog::last_checks(true). Reads every kept file (SHA-256) and every
 // copy in the home (byte compare) -- slow on big things; `stop` ends it.
 std::vector<Review> review(const std::vector<catalog::Entry>& items, const std::map<std::string, catalog::Check>& deep,
-                           const std::optional<fs::path>& home, const hot::Paths& hp = hot::default_paths(),
+                           const std::optional<fs::path>& home, const hot::Paths& hp = paths_now(),
                            const std::function<void(std::uint64_t)>& progress = {},
                            const std::atomic<bool>* stop = nullptr);
 Review judge(const catalog::Entry& e, const std::map<std::string, catalog::Check>& deep,
-             const std::optional<fs::path>& home, const hot::Paths& hp = hot::default_paths(),
+             const std::optional<fs::path>& home, const hot::Paths& hp = paths_now(),
              const std::function<void(std::uint64_t)>& progress = {}, const std::atomic<bool>* stop = nullptr);
 
 // ── Samson Trash (s014, M10 CP3a) ───────────────────────────────────────────
@@ -106,24 +164,24 @@ Review judge(const catalog::Entry& e, const std::map<std::string, catalog::Check
 //       <the original, its own name>     a file or a whole folder
 //       item.json                        {name, from, moved_at, bytes, sealed, id}
 // The move is one rename (the trash sits beside seal-done: the same drive).
-fs::path trash_dir(const hot::Paths& hp = hot::default_paths());
+fs::path trash_dir(const hot::Paths& hp = paths_now());
 struct TrashItem {
     fs::path slot;                // trash/<when>-<id>
     fs::path what;                // slot/<name>
     std::string name, from, moved_at, sealed, id;
     std::uint64_t bytes = 0;
 };
-std::vector<TrashItem> trash_list(const hot::Paths& hp = hot::default_paths());   // newest first
+std::vector<TrashItem> trash_list(const hot::Paths& hp = paths_now());   // newest first
 // "" = moved; else why (nothing moved).
 std::string to_trash(const fs::path& original, const catalog::Entry& e, std::uint64_t bytes,
-                     const hot::Paths& hp = hot::default_paths());
+                     const hot::Paths& hp = paths_now());
 // Back where it came from (seal-done). Refused if something is there now.
-std::string put_back(const TrashItem& t, const hot::Paths& hp = hot::default_paths());
+std::string put_back(const TrashItem& t, const hot::Paths& hp = paths_now());
 // For good (asks first, in the window and the CLI). Only ever inside trash/.
-std::string delete_forever(const TrashItem& t, const hot::Paths& hp = hot::default_paths());
+std::string delete_forever(const TrashItem& t, const hot::Paths& hp = paths_now());
 struct EmptyResult { std::size_t removed = 0; std::uint64_t bytes = 0; std::vector<std::string> problems; };
 // Everything (older_than_days = 0), or what has been there longer than that.
-EmptyResult empty_trash(int older_than_days = 0, const hot::Paths& hp = hot::default_paths());
+EmptyResult empty_trash(int older_than_days = 0, const hot::Paths& hp = paths_now());
 
 struct CleanResult {
     std::size_t trashed = 0, refused = 0;
@@ -134,7 +192,7 @@ struct CleanResult {
 // For each item: judge it AGAIN (nothing goes on an old verdict); Ready ->
 // the kept original to Samson Trash. Never deletes.
 CleanResult clean(const std::vector<catalog::Entry>& items, const std::map<std::string, catalog::Check>& deep,
-                  const std::optional<fs::path>& home, const hot::Paths& hp = hot::default_paths(),
+                  const std::optional<fs::path>& home, const hot::Paths& hp = paths_now(),
                   const std::function<void(std::uint64_t)>& progress = {}, const std::atomic<bool>* stop = nullptr);
 
 // ── revised files ───────────────────────────────────────────────────────────

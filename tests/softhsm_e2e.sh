@@ -207,6 +207,42 @@ BUS
     else
         echo "  SKIP  tile bus (no dbus-run-session / gdbus)"
     fi
+    # s015 (M10 CP3b): kept originals inside a container. Locked -> a sealed
+    # original waits (hidden); opened -> samsond files it; open -> straight in.
+    echo "-- originals in a container (s015) --"
+    obox="$w/files/Originals.samson"
+    ohd="$w/S015"
+    O() { SAMSON_HOT_DIR="$ohd" SAMSON_NOTIFY_LOG="$w/onotes" "$@"; }
+    expect "create the Originals container" bash -c "'$cli' --keyring '$ring' container create '$obox' --size 64M > /dev/null 2>&1"
+    mkdir -p "$XDG_CONFIG_HOME/samson"
+    printf '{"originals_container": "%s"}\n' "$obox" > "$XDG_CONFIG_HOME/samson/settings.json"
+    expect "settings get originals_container" bash -c "'$cli' settings get originals_container | grep -q 'Originals.samson'"
+    S container close "$obox" >/dev/null 2>&1
+    mkdir -p "$ohd/seal"; echo "while locked" > "$ohd/seal/locked.txt"
+    expect "locked: samsond --once seals it" O "$build/samsond" --once --keyring "$ring"
+    [[ -f "$ohd/sealed/locked.txt.smsn" && -f "$ohd/.waiting/locked.txt" && -f "$ohd/.waiting/.entries/locked.txt.json" ]] \
+        && ok "locked: the original waits in .waiting, its entry beside it" || bad "locked: the original waits"
+    [[ ! -e "$ohd/seal-done" ]] && ok "locked: no seal-done made outside the container" || bad "locked: no seal-done outside"
+    grep -q "wait until Originals is open" "$w/onotes" && ok "notification: the originals wait until Originals is open" || { bad "notification: wait"; cat "$w/onotes"; }
+    expect "hot status: 1 original waits, Originals LOCKED" bash -c "SAMSON_HOT_DIR='$ohd' '$cli' hot status | grep -q 'originals wait  1' && SAMSON_HOT_DIR='$ohd' '$cli' hot status | grep -q LOCKED"
+    expect "originals trash while locked: says so" bash -c "SAMSON_HOT_DIR='$ohd' '$cli' originals trash | grep -q 'which is locked'"
+    expect "open Originals (PIN)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' container open '$obox' | grep -q 'open at'"
+    : > "$w/onotes"
+    expect "open: samsond --once files what waited" O "$build/samsond" --once --keyring "$ring"
+    [[ -f "$w/media/Originals/seal-done/locked.txt" && ! -e "$ohd/.waiting/locked.txt" && ! -e "$ohd/.waiting/.entries/locked.txt.json" ]] \
+        && ok "filed: in the container's seal-done, gone from .waiting" || bad "filed into the container"
+    grep -q "^Filed 1 original in Originals" "$w/onotes" && ok "notification: Filed 1 original in Originals" || { bad "notification: filed"; cat "$w/onotes"; }
+    [[ $(stat -c %a "$w/media/Originals/seal-done") == 700 ]] && ok "the container's seal-done is 0700" || bad "seal-done 0700"
+    echo "while open" > "$ohd/seal/open.txt"
+    expect "open: samsond --once seals another" O "$build/samsond" --once --keyring "$ring"
+    [[ -f "$w/media/Originals/seal-done/open.txt" && ! -e "$ohd/.waiting/open.txt" ]] && ok "open: the original goes straight into the container" || bad "open: straight in"
+    grep -q "Originals moved into Originals" "$w/onotes" && ok "notification: moved into Originals" || { bad "notification: moved into"; cat "$w/onotes"; }
+    expect "right-click Seal refuses a kept original" bash -c "SAMSON_HOT_DIR='$ohd' '$cli' --keyring '$ring' hot seal '$w/media/Originals/seal-done/open.txt' 2>&1 | grep -q 'a kept original'"
+    expect "originals file: nothing waits -> 0 filed" bash -c "SAMSON_HOT_DIR='$ohd' '$cli' --keyring '$ring' originals file | grep -q '^0 original(s) filed in Originals'"
+    S container close "$obox" >/dev/null 2>&1
+    expect "originals file while locked: exit 1, says open it first" bash -c "SAMSON_HOT_DIR='$ohd' '$cli' --keyring '$ring' originals file > '$w/of.out'; [[ \$? == 1 ]] && grep -q 'is locked -- open it first' '$w/of.out'"
+    rm -f "$XDG_CONFIG_HOME/samson/settings.json"
+    S container remove "$obox" >/dev/null 2>&1
     expect "container remove (file kept)" bash -c "'$cli' container remove '$box' && [[ -f '$box' ]]"
     kill $mockpid 2>/dev/null; kill "$(cat "$w/bus.pid")" 2>/dev/null
     unset DBUS_SYSTEM_BUS_ADDRESS

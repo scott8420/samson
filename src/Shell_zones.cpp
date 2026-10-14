@@ -315,6 +315,16 @@ void Shell::build_catalog_page() {  // zone: Catalog (M8, s012)
 void Shell::build_trash_page() {  // zone: Samson Trash (s014, M10 CP3a)
     TrashPage::Host h;
     h.changed = [this] { queue_sidebar(); refresh_info(); };
+    // s015 (M10 CP3b): File Them runs on the one Runner (copies can be big).
+    h.runner = &m_runner;
+    h.wake = [this] { m_dispatch.emit(); };
+    h.other_busy = [this] { return m_runner.running(); };
+    h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_trash->on_event(e); }; update_actions(); };
+    h.task_ended = [this] { m_sink = nullptr; update_actions(); };
+    h.recipients = [this] { return m_ring.recipients(); };
+    h.catalog = [this] { return m_catalog ? m_catalog->catalog() : nullptr; };
+    h.show_catalog = [this] { on_side_pick("catalog", ""); };
+    h.open_container = [this](const std::string& f) { open_container(f); };
     m_trash = std::make_unique<TrashPage>(std::move(h));
     m_trash->build();
     add_page(*m_trash, "trash", "Trash", m_trash->tools_start(), m_trash->tools_end());

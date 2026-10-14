@@ -1,6 +1,7 @@
 #include "DropWindow.hpp"
 
 #include "hot/Hot.hpp"
+#include "originals/Originals.hpp"
 #include "Log.hpp"
 #include "vault/Keyring.hpp"
 #include "vault/Seal.hpp"
@@ -156,8 +157,8 @@ void DropWindow::worker(std::vector<fs::path> paths) {
         { std::lock_guard<std::mutex> g(m_mx); m_lines.push_back({ok, std::move(text)}); }
         m_dispatch.emit();
     };
-    const auto hp = hot::default_paths();
     for (;;) {
+        const auto hp = originals::paths_now();   // s015: the originals container, open or locked
         std::vector<v::Recipient> rs;
         try {
             rs = v::Keyring::load(v::Keyring::default_path()).recipients();
@@ -174,11 +175,18 @@ void DropWindow::worker(std::vector<fs::path> paths) {
             const fs::path in = fs::absolute(in0, ec).lexically_normal();
             const std::string name = in.filename().string();
             if (hot::inside_root(in, hp)) { push(false, name + " -- already in ~/Samson, left alone"); continue; }
+            if (!hp.box.empty() && !hp.locked &&
+                (hot::inside_root(in, hot::paths_at(hp.done)) || hot::inside_root(in, hot::paths_at(hp.trash)))) {
+                push(false, name + " -- a kept original, already sealed");
+                continue;
+            }
             const auto st = fs::symlink_status(in, ec);
             if (ec || !(fs::is_regular_file(st) || fs::is_directory(st))) { push(false, name + " -- not a file or folder"); continue; }
             if (fs::is_regular_file(st) && in.extension() == ".smsn") { push(false, name + " -- already sealed"); continue; }
             const auto r = hot::process(in, hp, rs, "drop");
-            if (r.ok) push(true, r.out.filename().string() + "  (checked; original in seal-done)");
+            if (r.ok) push(true, r.out.filename().string() + (r.waits ? "  (checked; the original waits until " + originals::box_name(hp) + " is open)"
+                                                              : hp.box.empty() ? std::string("  (checked; original in seal-done)")
+                                                                               : "  (checked; original in " + originals::box_name(hp) + ")"));
             else push(false, name + " -- " + r.why);
         }
         std::lock_guard<std::mutex> g(m_mx);

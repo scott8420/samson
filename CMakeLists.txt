@@ -163,10 +163,10 @@ target_link_libraries(samson_catalog_selftest PRIVATE samson_catalog)
 
 # ── samson_originals (M10, s014) -- removing originals, the second home ─────────
 # GTK-free; gio for the Trash only (g_file_trash -- never a delete).
-add_library(samson_originals STATIC src/originals/Originals.cpp)
+add_library(samson_originals STATIC src/originals/Originals.cpp src/originals/Place.cpp)
 target_include_directories(samson_originals PUBLIC include)
 target_include_directories(samson_originals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party ${GIO_INCLUDE_DIRS})
-target_link_libraries(samson_originals PUBLIC samson_hot samson_catalog ${GIO_LINK_LIBRARIES})
+target_link_libraries(samson_originals PUBLIC samson_hot samson_catalog samson_container ${GIO_LINK_LIBRARIES})
 target_compile_options(samson_originals PRIVATE -Wall -Wextra)
 
 add_executable(samson_originals_selftest tests/originals_selftest.cpp)

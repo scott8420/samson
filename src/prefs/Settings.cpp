@@ -67,6 +67,7 @@ Settings load() {
     get(j, "auto_trash", s.auto_trash);
     get(j, "empty_trash_days", s.empty_trash_days);
     get(j, "mirror_after_seal", s.mirror_after_seal);
+    get(j, "originals_container", s.originals_container);
     get(j, "style", s.style);
     get(j, "accent", s.accent);
     get(j, "tiles", s.tiles);
@@ -88,7 +89,7 @@ Settings load() {
     if (!is_colour(s.dot_on)) s.dot_on = d.dot_on;
     if (!is_colour(s.dot_warn)) s.dot_warn = d.dot_warn;
     if (!is_colour(s.dot_bad)) s.dot_bad = d.dot_bad;
-    for (std::string* p : {&s.samson_dir, &s.catalog_dir, &s.containers_dir, &s.outbox_dir, &s.second_home})
+    for (std::string* p : {&s.samson_dir, &s.catalog_dir, &s.containers_dir, &s.outbox_dir, &s.second_home, &s.originals_container})
         if (!p->empty() && !fs::path(*p).is_absolute()) p->clear();
     return s;
 }
@@ -111,6 +112,7 @@ void save(const Settings& s) {
     j["auto_trash"] = s.auto_trash;
     j["empty_trash_days"] = s.empty_trash_days;
     j["mirror_after_seal"] = s.mirror_after_seal;
+    j["originals_container"] = s.originals_container;
     j["style"] = s.style;
     j["accent"] = s.accent;
     j["tiles"] = s.tiles;

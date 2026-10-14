@@ -34,6 +34,16 @@ namespace fs = std::filesystem;
 
 struct Paths {
     fs::path root, seal, sealed, done;
+    // s014 CP3a: Samson Trash. s015 (M10 CP3b): when Preferences -> Originals
+    // names a container, `done` and `trash` live INSIDE it (its mount), and
+    // originals::paths_now() fills these in. Without one: root/seal-done and
+    // root/trash, as before.
+    fs::path trash;
+    fs::path waiting;        // root/.waiting -- where an original waits while the container is locked
+    std::string box;         // the originals container file ("" = none)
+    bool locked = false;     // box set, and not open now: a new original goes to `waiting`
+    // Where hot::process puts an original now.
+    const fs::path& arrive() const { return locked ? waiting : done; }
 };
 
 Paths default_paths();
@@ -59,6 +69,7 @@ struct Result {
     bool ok = false;
     std::string why;     // when !ok, plain words (no secrets, no contents)
     std::string catalog; // s012: when the catalog entry was NOT written, why (the seal still stands)
+    bool waits = false;  // s015: the original went to .waiting (the originals container is locked)
 };
 
 // Seal one file or folder (from seal/, or from anywhere for right-click):
@@ -101,6 +112,25 @@ private:
     std::map<fs::path, Sig> m_failed;
     std::set<fs::path> m_smsn_told, m_smsn_new;
 };
+
+// Move a file or folder, never over anything already there: a name taken
+// meanwhile gets " (2)", " (3)"... and `to` says where it went. Across
+// drives: copied into a hidden ".samson-part-..." beside it (dates and modes
+// kept, every file fsync'd), compared, given its name, THEN the source is
+// removed. On failure nothing new is left and `from` is untouched. `why`
+// gets a note when the copy stands but part of the source would not go (it
+// is hidden as ".samson-leftover-..." so it is never sealed or filed twice;
+// returns true then).
+bool move_original(const fs::path& from, fs::path& to, std::string& why);
+// "Taxes (2)", "a (2).pdf" (k <= 1: unchanged).
+fs::path numbered(const fs::path& p, int k, bool folder);
+// Samson's own names in .waiting / seal-done: never an original.
+bool internal_name(const std::string& name);
+
+// s015: beside a waiting original, its catalog entry (so filing it later can
+// record where it went without the catalog key):
+//   .waiting/.entries/NAME.json    catalog::to_json(entry)
+fs::path entry_for(const Paths& p, const fs::path& waiting_item);
 
 // A count for people: "3 files", "1 file".
 std::string files_word(std::size_t n);
