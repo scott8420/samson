@@ -1,5 +1,6 @@
 #pragma once
 #include "widgets/Widgets.hpp"
+#include "InfoView.hpp"
 #include "archive/Archive.hpp"
 #include "core/Runner.hpp"
 #include "vault/Keys.hpp"
@@ -46,6 +47,7 @@ public:
         std::function<const vault::Identity*()> identity;
         std::function<std::vector<std::filesystem::path>()> outboxes;    // from the profiles
         std::function<void(const std::string&, const std::string&)> alert;
+        std::function<void()> changed;                                   // s013: a pick or a result -- the info panel
     };
 
     explicit RestorePage(Host host);
@@ -57,6 +59,12 @@ public:
     bool busy() const { return m_kind != Kind::None; }
     void refresh() { update_buttons(); }
     void stop_run() { if (m_stop) *m_stop = true; }
+
+    // s013 (M9): the title-bar tools; the header's one line.
+    Gtk::Box& tools_start() { return m_tools_start; }
+    Gtk::Box& tools_end() { return m_tools_end; }
+    std::string summary() const;
+    InfoView info() const;                       // s013 CP2: the picked archive
 
 private:
     enum class Kind { None, Verify, Deep, Index, Restore };
@@ -83,16 +91,18 @@ private:
     widgets::ScrolledWindow m_scroll;
     widgets::ListBox        m_list;
     widgets::Label          m_empty;
-    widgets::Button         m_add;
-    widgets::Button         m_reload;
+    widgets::Tool           m_add;
+    widgets::Tool           m_reload;
     widgets::Label          m_status;
     widgets::ProgressBar    m_progress;
     widgets::Button         m_show;
-    widgets::Button         m_verify;
-    widgets::Button         m_deep;
-    widgets::Button         m_browse;
-    widgets::Button         m_cancel;
+    widgets::Tool           m_verify;
+    widgets::Tool           m_deep;
+    widgets::Tool           m_browse;
+    widgets::Tool           m_cancel;
 
+    Gtk::Box                        m_tools_start{Gtk::Orientation::HORIZONTAL, 2};
+    Gtk::Box                        m_tools_end{Gtk::Orientation::HORIZONTAL, 2};
     std::vector<archive::SetInfo>   m_sets;
     std::vector<std::filesystem::path> m_extra;     // folders Scott added this session
     std::string                     m_sel;          // the selected archive's dir

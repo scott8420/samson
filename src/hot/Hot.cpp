@@ -142,6 +142,7 @@ Result process(const fs::path& src, const Paths& p, const std::vector<vault::Rec
     }
     r.ok = true;
     r.why = why;   // a note when the copy worked but the source stayed
+    entry.kept = r.kept.string();
     r.catalog = catalog::note(entry, rs);
     return r;
 }

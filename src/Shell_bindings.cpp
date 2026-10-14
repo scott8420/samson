@@ -1,5 +1,6 @@
 #include "Shell.hpp"
 #include "CatalogPage.hpp"
+#include "HealthPage.hpp"
 #include "ContainersPage.hpp"
 #include "Log.hpp"
 
@@ -31,6 +32,11 @@ void Shell::bind_actions() {  // bindings
     add_action("shortcuts", sigc::mem_fun(*this, &Shell::on_shortcuts));
     add_action("dump-registry", sigc::mem_fun(*this, &Shell::on_dump_registry));
     add_action("quit", [this] { close(); });
+    // s013 (M9): the panels (Ctrl+Shift+B / I, as Folio) and the pages (Ctrl+1..6).
+    add_action("toggle-sidebar", [this] { set_panel(true, !m_lhandle->open()); });
+    add_action("toggle-info", [this] { set_panel(false, !m_rhandle->open()); });
+    for (const char* p : {"files", "containers", "archive", "restore", "keys", "catalog", "health"})
+        add_action(std::string("page-") + p, [this, p] { on_side_pick(p, ""); });
 
     // X and Quit both come here. Closing ENDS Samson (App deletes the window
     // on hide): the unlocked key is forgotten and the YubiKey logged out.
@@ -48,6 +54,10 @@ void Shell::bind_actions() {  // bindings
 
     // Undo / Redo name the visible page's last step.
     m_stack.property_visible_child().signal_changed().connect([this] {
+        sync_header();
+        m_side.show(page_name(), page_key());
+        if (auto lg = log::get(log::Area::Shell)) lg->info("page: {}", page_name());
+        refresh_info();
         update_undo_ui();
         update_actions();
         // The Keys page says what is true NOW (a key set up in a terminal, a
@@ -57,6 +67,7 @@ void Shell::bind_actions() {  // bindings
         if (on_containers_page() && !m_runner.running()) m_containers->reload();
         // s012: the catalog -- a lease held, new seals taken in.
         if (m_catalog && m_stack.get_visible_child() == m_catalog.get() && !m_runner.running()) m_catalog->shown();
+        if (m_health && m_stack.get_visible_child() == m_health.get() && !m_runner.running()) m_health->shown();
     });
     // Back to the window from elsewhere (a terminal, GNOME bringing the
     // running copy forward): the same.

@@ -140,8 +140,8 @@ $B/samson-cli container close $W/Vault.samson >/dev/null 2>&1
 echo "-- the star: the default container, with Ctrl+Z --"
 WID=$(xdotool search --onlyvisible --name '^Samson$' | head -1)
 xdotool windowmove $WID 0 0; sleep 1; shot 07-containers
-# The star: the right end of the first row (the window at 0,0, 860 wide).
-xdotool mousemove 814 133 click 1; sleep 1
+# The star: the right end of the first row (the window at 0,0, 1000 wide since s013).
+xdotool mousemove 946 130 click 1; sleep 1
 shot 08-starred
 chk "the star makes Vault the default (containers.json)" grep -q "\"default\": \"$W/Vault.samson\"" $L
 xdotool key ctrl+z; sleep 1

@@ -1,5 +1,6 @@
 #pragma once
 #include "widgets/Widgets.hpp"
+#include "InfoView.hpp"
 #include "archive/Archive.hpp"
 #include "core/Profiles.hpp"
 #include "core/Runner.hpp"
@@ -48,6 +49,7 @@ public:
         std::function<void(const std::string&, const std::string&)> alert;
         std::function<void()> journal_changed;                           // Undo / Redo labels
         std::function<void()> archive_made;                              // the Archives page lists it
+        std::function<void()> changed;                                   // s013: repainted -- the sidebar follows
     };
 
     explicit ArchivePage(Host host);
@@ -61,6 +63,15 @@ public:
     core::ProfilesJournal& journal() { return m_journal; }
     void undo();                                 // category: handler
     void redo();                                 // category: handler
+
+    // s013 (M9): title-bar tools, the profiles for the sidebar, a pick.
+    Gtk::Box& tools_start() { return m_tools_start; }
+    Gtk::Box& tools_end() { return m_tools_end; }
+    std::vector<std::string> profile_names() const { return m_profiles.ids(); }
+    const std::string& current_name() const { return m_current; }
+    void select_profile(const std::string& name);
+    std::string summary() const;
+    InfoView info() const;                       // s013 CP2: the current profile
 
     // The current profile's outbox (the Archives page looks there).
     std::filesystem::path outbox() const;
@@ -123,8 +134,10 @@ private:
     widgets::ProgressBar m_progress;
     widgets::Expander    m_skipped;
     widgets::ListBox     m_skipped_list;
-    widgets::Button      m_cancel;
-    widgets::Button      m_create;
+    widgets::Tool        m_cancel;
+    widgets::Tool        m_create;
+    Gtk::Box             m_tools_start{Gtk::Orientation::HORIZONTAL, 2};
+    Gtk::Box             m_tools_end{Gtk::Orientation::HORIZONTAL, 2};
 
     core::Profiles        m_profiles;
     core::ProfilesJournal m_journal{m_profiles};

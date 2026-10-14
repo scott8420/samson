@@ -8,7 +8,7 @@
 #   tests/gui_containers_xvfb.sh [build-dir]
 #     needs: xvfb, xdotool, imagemagick, softhsm2, opensc, dbus-daemon, gdbus,
 #            cryptsetup, python3 with dbus + gi
-# Click points assume the 860x680 window at the top left (no window manager).
+# Click points assume the 1000x700 window at the top left (no window manager; s013).
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 B="$(cd "${1:-$here/../build}" && pwd)"
@@ -78,9 +78,9 @@ chk "CLI made Vault and listed it" bash -c "grep -q Vault.samson $L && $B/samson
 
 echo "-- the page --"
 app
-click 70 111; shot 01-containers
+xdotool key ctrl+2; sleep 1; shot 01-containers
 echo "-- Open: PIN, then mounted --"
-click 808 645 1.5; shot 02-pin
+click 705 30 1.5; shot 02-pin            # Open (s013: title bar)
 xdotool type --delay 20 123456; xdotool key Return; sleep 3; shot 03-open
 chk "opened (log)" logged "container open: Vault.samson -- ok"
 chk "unlocked with the key as keyfile_contents" said "Unlock keyfile_contents=32 bytes"
@@ -88,7 +88,7 @@ chk "mounted" bash -c "$B/samson-cli container list | grep -q 'Vault.samson.*ope
 
 echo "-- Lock while a file is in use: refused in words --"
 touch $W/media/Vault/.busy
-click 686 645 1.5; shot 04-busy
+click 638 30 1.5; shot 04-busy          # Lock
 chk "busy lock refused, said plainly" logged "container lock: Vault.samson -- .*still has files open"
 chk "still open" bash -c "$B/samson-cli container list | grep -q 'Vault.samson.*open at'"
 rm $W/media/Vault/.busy
@@ -100,17 +100,18 @@ chk "auto-lock on screen lock" logged "auto-lock (screen locked): 1 locked, 0 wo
 chk "Vault locked" bash -c "$B/samson-cli container list | grep -q 'Vault.samson.*locked'"
 
 echo "-- Remove from List, Ctrl+Z --"
-click 234 645; shot 06-removed
+click 507 30; shot 06-removed           # Remove
 chk "removed from the list, file kept" bash -c "! grep -q Vault.samson $L && test -f $W/Vault.samson"
 xdotool key ctrl+z; sleep 1; shot 07-undone
 chk "Ctrl+Z put it back" grep -q Vault.samson $L
 
 echo "-- New Container: name, size, made and open --"
-click 602 79 2; shot 08-save-dialog
+click 125 30 2; shot 08-save-dialog     # New
 xdotool type --delay 20 Taxes; xdotool key Return; sleep 2; shot 09-size
 click 59 97 0.6; shot 10-filling
 for _ in $(seq 60); do logged "container create: Taxes.samson --" && break; sleep 0.5; done
 sleep 0.5; shot 11-made
+xdotool key ctrl+shift+i; sleep 0.8; shot 11b-info; xdotool key ctrl+shift+i; sleep 0.5   # s013 CP2: the info panel (eyes)
 chk "created (log)" logged "container create: Taxes.samson -- ok"
 chk "1 GiB file, private" bash -c "test \$(stat -c %s $W/Taxes.samson) -eq 1073741824 && test \$(stat -c %a $W/Taxes.samson) = 600"
 chk "ext4, labelled, owned by the user" said "Format ext4 label=Taxes take-ownership=True"

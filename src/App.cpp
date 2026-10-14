@@ -9,6 +9,7 @@
 
 #include <gtkmm/icontheme.h>
 #include <gtkmm/window.h>
+#include "Theme.hpp"
 #include <gtkmm/cssprovider.h>
 #include <gtkmm/stylecontext.h>
 #include <gdkmm/display.h>
@@ -109,16 +110,9 @@ void App::ensure_setup() {
     // the dock icon from an installed .desktop file -- that comes with M6).
     Gtk::Window::set_default_icon_name("samson-logo");
 
-    // Colour with meaning (s005): plain GTK4 (no libadwaita) styles none of
-    // these. GNOME palette values that read on light and dark alike.
-    auto css = Gtk::CssProvider::create();
-    css->load_from_data(
-        ".success { color: #26a269; }"
-        ".error   { color: #e01b24; }"
-        ".warning { color: #c64600; }"
-        ".card    { border-radius: 8px; border: 1px solid alpha(currentColor, 0.15); }");
-    if (auto display = Gdk::Display::get_default())
-        Gtk::StyleContext::add_provider_for_display(display, css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    // Samson's stylesheet (s013, M9): colour with meaning, the sidebar, the
+    // title-bar tools, cards, dots, panels; the accent follows GNOME's.
+    theme::install();
 }
 
 void App::on_activate() { ensure_shell()->present(); }

@@ -1,5 +1,6 @@
 #pragma once
 #include "widgets/Widgets.hpp"
+#include "InfoView.hpp"
 #include "catalog/Catalog.hpp"
 #include "core/Runner.hpp"
 #include "vault/Keys.hpp"
@@ -48,6 +49,7 @@ public:
         std::function<std::vector<vault::Recipient>()> recipients;  // the keyring's three
         std::function<std::filesystem::path()> open_dir;            // the RAM folder
         std::function<void(const std::string&, const std::string&)> alert;
+        std::function<void()> changed;                              // s013: locked / unlocked -- the sidebar's dot
     };
 
     explicit CatalogPage(Host host);
@@ -58,8 +60,15 @@ public:
     void on_event(const core::RunEvent& e);      // category: helper: forwarded by the Shell
     bool busy() const { return m_kind != Kind::None; }
     bool unlocked() const { return static_cast<bool>(m_cat); }
+    catalog::Catalog* catalog() { return m_cat.get(); }   // s013: Health reads the same open catalog (UI thread)
     void refresh() { update_buttons(); }
     void stop_run() { if (m_stop) *m_stop = true; }
+
+    // s013 (M9): title-bar tools; the header's one line.
+    Gtk::Box& tools_start() { return m_tools_start; }
+    Gtk::Box& tools_end() { return m_tools_end; }
+    std::string summary() const;
+    InfoView info() const;                       // s013 CP2: the picked item
 
 private:
     enum class Kind { None, Unlock, Open };
@@ -92,7 +101,7 @@ private:
     widgets::Button         m_unlock;
     widgets::Button         m_lock;
     widgets::SearchEntry    m_search;
-    widgets::Button         m_add;
+    widgets::Tool           m_add;
     widgets::Label          m_count;
     widgets::ScrolledWindow m_scroll;
     widgets::ListBox        m_results;
@@ -104,9 +113,12 @@ private:
     widgets::Label          m_status;
     widgets::Button         m_show;
     widgets::ProgressBar    m_progress;
-    widgets::Button         m_reveal;
-    widgets::Button         m_cancel;
-    widgets::Button         m_open;
+    widgets::Tool           m_reveal;
+    widgets::Tool           m_cancel;
+    widgets::Tool           m_open;
+    Gtk::Box                m_tools_start{Gtk::Orientation::HORIZONTAL, 2};
+    Gtk::Box                m_tools_end{Gtk::Orientation::HORIZONTAL, 2};
+    bool                    m_was_open = false;
 
     // The catalog while unlocked. m_key must outlive m_cat (it reads with it).
     std::unique_ptr<vault::SoftwareKey> m_key;

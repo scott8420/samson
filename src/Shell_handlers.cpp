@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "HealthPage.hpp"
 #include "PaperKeyDialog.hpp"
 #include "KeysHelp.hpp"
 #include "KeyGuide.hpp"
@@ -311,6 +312,7 @@ bool Shell::on_close_request_shell() {  // handler
             }
         }
         if (auto lg = log::get(log::Area::App)) lg->info("closing{}", m_identity ? ": key forgotten" : "");
+        save_prefs();   // s013: the window's shape and panels, for next time
         return false;   // close: App deletes the window, the process ends
     }
     if (m_quitting) return true;   // already stopping
@@ -318,6 +320,7 @@ bool Shell::on_close_request_shell() {  // handler
     if (m_archive && m_archive->busy()) what = "An archive is being made. Stopping deletes the half-made folder.";
     if (m_restore && m_restore->busy()) what = "A check or restore is running. A restore stopped now keeps what it had as .INCOMPLETE.";
     if (m_catalog && m_catalog->busy()) what = "The catalog is unlocking or opening a file. Stopping leaves nothing half-made.";
+    if (m_health && m_health->busy()) what = "Health is checking. Stopping keeps the results so far.";
     if (m_containers && m_containers->busy()) what = "A container is being made, opened, locked or grown. Stopping removes a half-made one; the others finish their step first.";
     auto dlg = Gtk::AlertDialog::create("Something is still running");
     dlg->set_detail(what);
@@ -332,6 +335,7 @@ bool Shell::on_close_request_shell() {  // handler
         if (m_archive) m_archive->stop_run();
         if (m_restore) m_restore->stop_run();
         if (m_catalog) m_catalog->stop_run();
+        if (m_health) m_health->stop_run();
         if (m_containers) m_containers->stop_run();
         m_runner.cancel();
         banner("Stopping… Samson closes when the current step ends.", "warning");

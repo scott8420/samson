@@ -38,6 +38,7 @@
 
 #include "archive/Archive.hpp"
 #include "catalog/Catalog.hpp"
+#include "catalog/Health.hpp"
 #include "catalog/Record.hpp"
 #include "container/Container.hpp"
 #include "hot/Hot.hpp"
@@ -1005,6 +1006,43 @@ int catalog_search(Ctx& c, const Args& a, bool list) {
     return 0;
 }
 
+// s013 (M9 Health): check what the catalog knows of -- all, or the items a
+// search finds. --deep: a YubiKey (or --recovery) reads each through. Each
+// result is recorded in the catalog (sealed, no PIN). Exit 1 on a problem.
+int catalog_check(Ctx& c, const Args& a) {
+    const auto p = cat::default_paths();
+    const auto k = cat::load_key(p);
+    const v::Identity* reader = catalog_reader(c, a, k);
+    std::vector<cat::Entry> items;
+    {
+        auto db = cat::Catalog::open(p, *reader, c.ring.recipients());
+        std::string q;
+        for (std::size_t i = 2; i < a.pos.size(); ++i) q += (q.empty() ? "" : " ") + a.pos[i];
+        if (q.empty()) items = db.items();
+        else {
+            std::set<std::string> seen;
+            for (auto& h : db.search(q, 1000000))
+                if (seen.insert(h.item.id).second) items.push_back(h.item);
+        }
+    }
+    const bool deep = a.flag("--deep");
+    const v::Identity* id = nullptr;
+    if (deep) {
+        // The lease opens the catalog, never a file: a deep check needs a real key.
+        id = (a.flag("--recovery") || a.flag("--yubikey")) ? reader : opening_identities(c, false)[0];
+    }
+    std::size_t ok = 0, bad = 0;
+    for (const auto& e : items) {
+        const auto r = deep ? cat::health::deep(e, *id) : cat::health::quick(e, c.ring.recipients());
+        (r.ok ? ok : bad)++;
+        std::cout << (r.ok ? "ok      " : "PROBLEM ") << e.name << "  -- " << r.note << "\n";
+        if (const auto why = cat::record_check(p, r, c.ring.recipients()); !why.empty())
+            std::cout << "note    not recorded in the catalog: " << why << "\n";
+    }
+    std::cout << (deep ? "deep" : "quick") << " check: " << ok << " ok, " << bad << (bad == 1 ? " problem" : " problems") << "\n";
+    return bad ? 1 : 0;
+}
+
 int catalog_peek(Ctx& c, const Args& a) {
     if (a.pos.size() < 3) throw std::runtime_error("catalog peek ID|NAME");
     const auto p = cat::default_paths();
@@ -1024,6 +1062,7 @@ int catalog_peek(Ctx& c, const Args& a) {
     const auto e = *db.item(found[0].id);
     print_item(e);
     if (!e.source.empty()) std::cout << "    from    " << e.source << "\n";
+    if (!e.kept.empty()) std::cout << "    kept    " << e.kept << "\n";
     std::cout << "    sealed  " << when(e.sealed_at) << " by " << e.by << "\n";
     if (!e.sha256.empty()) std::cout << "    sha256  " << e.sha256 << "\n";
     if (e.kind != "file")
@@ -1061,6 +1100,7 @@ int usage() {
         "samson-cli container list | info FILE | add FILE | remove FILE | grow FILE --size 20G\n"
         "samson-cli hot status | seal PATH...\n"
         "samson-cli catalog status | unlock [--for day|week|month] | lock | search WORD... | list | peek ID|NAME | scan DIR...\n"
+        "samson-cli catalog check [--deep] [WORD...]   (s013: Health -- no key; --deep reads through with a YubiKey)\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -1115,6 +1155,7 @@ int main(int argc, char** argv) {
             if (sub == "search") return catalog_search(c, a, false);
             if (sub == "list") return catalog_search(c, a, true);
             if (sub == "peek") return catalog_peek(c, a);
+            if (sub == "check") return catalog_check(c, a);
             if (sub == "scan") return catalog_scan(c, a);
             return usage();
         }

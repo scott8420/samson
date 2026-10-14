@@ -130,6 +130,18 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
 
         // ── Mouse ─────────────────────────────────────────────────────────────
         {"Mouse", "", {}, "Drop files or folders", "Add them to the list (.smsn opens, others seal)"},
+
+        // ── View (s013, M9: as Folio -- Ctrl+Shift+B / I) ─────────────────────
+        {"View", "win.toggle-sidebar", {"<Ctrl><Shift>b"}, "", "Show / hide the sidebar"},
+        {"View", "win.toggle-info", {"<Ctrl><Shift>i"}, "", "Show / hide the info panel"},
+        {"View", "win.page-files", {"<Ctrl>1"}, "", "Seal & Open"},
+        {"View", "win.page-containers", {"<Ctrl>2"}, "", "Containers"},
+        {"View", "win.page-archive", {"<Ctrl>3"}, "", "Archive"},
+        {"View", "win.page-restore", {"<Ctrl>4"}, "", "Check & Restore"},
+        {"View", "win.page-keys", {"<Ctrl>5"}, "", "Keys"},
+        {"View", "win.page-catalog", {"<Ctrl>6"}, "", "Catalog"},
+        {"View", "win.page-health", {"<Ctrl>7"}, "", "Health"},
+        {"View", "", {}, "Drag a panel's edge", "Resize it; drag it shut, or pull a hidden one out from the window's edge"},
     };
     return kReg;
 }

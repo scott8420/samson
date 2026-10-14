@@ -1,5 +1,6 @@
 #include "Appearance.hpp"
 #include "Log.hpp"
+#include "Theme.hpp"
 
 #include <gtkmm/settings.h>
 
@@ -86,6 +87,35 @@ bool unwrap_u32(GVariant* v, guint32& out) {
     return false;
 }
 
+// s013 (M9): the accent colour -- `(ddd)`, sRGB 0..1, under as many
+// variant layers as the method chose (as unwrap_u32). Out of range = unset.
+bool unwrap_rgb(GVariant* v, double& r, double& g, double& b) {
+    if (!v) return false;
+    GVariant* cur = g_variant_ref(v);
+    for (int depth = 0; depth < 8; ++depth) {
+        if (g_variant_is_of_type(cur, G_VARIANT_TYPE("(ddd)"))) {
+            g_variant_get(cur, "(ddd)", &r, &g, &b);
+            g_variant_unref(cur);
+            return true;
+        }
+        GVariant* inner = nullptr;
+        if (g_variant_is_of_type(cur, G_VARIANT_TYPE_VARIANT)) inner = g_variant_get_variant(cur);
+        else if (g_variant_is_of_type(cur, G_VARIANT_TYPE_TUPLE) && g_variant_n_children(cur) == 1)
+            inner = g_variant_get_child_value(cur, 0);
+        g_variant_unref(cur);
+        if (!inner) return false;
+        cur = inner;
+    }
+    g_variant_unref(cur);
+    return false;
+}
+
+void apply_accent(GVariant* v) {
+    double r = -1, g = -1, b = -1;
+    if (unwrap_rgb(v, r, g, b)) theme::set_accent(r, g, b);
+    else theme::clear_accent();
+}
+
 // Live updates. The desktop's dark toggle is a switch a person flips while
 // looking at the screen, so an app that only reads at startup is correct
 // exactly until the moment the user tests it.
@@ -99,6 +129,12 @@ void on_setting_changed(GDBusProxy*, const gchar*, const gchar* signal_name,
     g_variant_get_child(parameters, 0, "&s", &ns);
     g_variant_get_child(parameters, 1, "&s", &key);
     if (g_strcmp0(ns, "org.freedesktop.appearance") != 0) return;
+    if (g_strcmp0(key, "accent-color") == 0) {
+        GVariant* value = g_variant_get_child_value(parameters, 2);
+        apply_accent(value);
+        g_variant_unref(value);
+        return;
+    }
     if (g_strcmp0(key, "color-scheme") != 0) return;
 
     GVariant* value = g_variant_get_child_value(parameters, 2);
@@ -165,6 +201,17 @@ bool try_portal() {
 
     if (lg) lg->info("appearance: portal says {}", scheme_name(static_cast<Scheme>(raw)));
     apply(static_cast<Scheme>(raw));
+
+    // s013: the accent (GNOME 47+). An older portal has no such key: blue.
+    {
+        GVariant* a = g_variant_new("(ss)", "org.freedesktop.appearance", "accent-color");
+        g_variant_ref_sink(a);
+        GVariant* rep = g_dbus_proxy_call_sync(proxy, "ReadOne", a, G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, nullptr);
+        if (!rep) rep = g_dbus_proxy_call_sync(proxy, "Read", a, G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, nullptr);
+        g_variant_unref(a);
+        if (rep) { apply_accent(rep); g_variant_unref(rep); }
+        else if (lg) lg->info("appearance: no accent-color from the portal; blue");
+    }
 
     // Only now subscribe. Subscribing before the read would be a race the
     // wrong way round -- a change arriving between the two would be applied and

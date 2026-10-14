@@ -8,10 +8,14 @@
 //   ./build/samson_catalog_selftest
 
 #include "catalog/Catalog.hpp"
+#include "catalog/Health.hpp"
 #include "vault/Crypto.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
 
+#include <sqlite3.h>
+
+#include <atomic>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -354,6 +358,150 @@ int main() {
         }
         check("scanned entries: names, sizes, dates", shape);
         expect_err("scan of a missing folder", Errc::Io, [&] { c::scan(R, S / "nope", rs); });
+    }
+
+    // ── s013: "kept" -- where the original went; an s012 db gains the column
+    std::cout << "kept\n";
+    {
+        c::Entry e = file_entry("kept.txt", "/s/kept.txt.smsn");
+        e.id = c::new_id();
+        e.kept = "/home/user/Samson/seal-done/kept.txt";
+        check("kept: JSON round trip", c::from_json(c::to_json(e)).kept == e.kept);
+        check("kept: an s012 entry (no field) reads as \"\"",
+              c::from_json(R"({"v":1,"id":"0011223344556677","kind":"file","sealed":"/s/x.smsn"})").kept.empty());
+
+        // An s012 catalog: the old schema, one row, sealed as catalog.db.smsn.
+        const c::Paths O{T / "catalog-s012"};
+        const c::KeyFile ok = c::create_key(O, rs);
+        auto okey = c::open_key(ok, {kr.get()});
+        const fs::path img = T / "old.sqlite";
+        sqlite3* db = nullptr;
+        sqlite3_open(img.c_str(), &db);
+        const char* old =
+            "CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT); INSERT INTO meta VALUES('v','1');"
+            "CREATE TABLE items(id TEXT PRIMARY KEY, kind TEXT, name TEXT, source TEXT, sealed TEXT,"
+            " size INTEGER, sealed_size INTEGER, mtime INTEGER, sealed_at TEXT, sha256 TEXT, by TEXT,"
+            " files INTEGER, dirs INTEGER, links INTEGER, scanned INTEGER);"
+            "CREATE TABLE members(item TEXT, seq INTEGER, path TEXT, type TEXT, size INTEGER, mtime INTEGER);"
+            "INSERT INTO items VALUES('aaaaaaaaaaaaaaaa','file','older.pdf','/home/user/older.pdf',"
+            " '/s/older.pdf.smsn',10,20,0,'2026-10-12T00:00:00Z','','hot',0,0,0,0);";
+        const bool made = sqlite3_exec(db, old, nullptr, nullptr, nullptr) == SQLITE_OK;
+        sqlite3_close(db);
+        std::vector<v::Recipient> four = rs;
+        four.push_back(c::recipient(ok));
+        v::seal_file(img, O.db(), four);
+        check("an s012 db made", made && fs::exists(O.db()));
+
+        c::record(O, e, rs);
+        {
+            auto cat = c::Catalog::open(O, *okey, rs);
+            const auto a = cat.search("older");
+            const auto b = cat.search("kept.txt");
+            check("s012 db opens: the old row, kept \"\"", a.size() == 1 && a[0].item.kept.empty() && a[0].item.name == "older.pdf");
+            check("a new entry carries kept", b.size() == 1 && b[0].item.kept == e.kept);
+        }
+        {
+            auto again = c::Catalog::open(O, *okey, rs);     // the re-sealed db, now with the column
+            const auto b = again.search("kept.txt");
+            check("kept survives the re-seal", b.size() == 1 && b[0].item.kept == e.kept && again.counts().items == 2);
+        }
+    }
+
+
+
+    // ── s013 (M9): Health -- quick (no key), deep (a key), checks recorded ─
+    std::cout << "health\n";
+    {
+        namespace h = c::health;
+        const fs::path H = T / "health";
+        fs::create_directories(H);
+        std::string big(200000, 'x');
+        for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>('a' + (i * 7) % 26);
+        put(H / "big.txt", big);
+        const auto info = v::seal_file(H / "big.txt", H / "big.txt.smsn", rs);
+        c::Entry e;
+        e.id = c::new_id(); e.kind = "file"; e.name = "big.txt"; e.sealed = (H / "big.txt.smsn").string();
+        e.sha256 = v::hex_encode(info.sha256);
+
+        const auto q = h::quick(e, rs);
+        check("quick: a good file is fine (no key)", q.ok && q.level == "quick", q.note);
+        auto k4 = v::SoftwareKey::generate();
+        std::vector<v::Recipient> four = rs;
+        four.push_back({v::KeyKind::Piv, k4->public_key(), "new key"});
+        check("quick: a key the file was not sealed to is named", !h::quick(e, four).ok, h::quick(e, four).note);
+
+        const auto d = h::deep(e, *kb);
+        check("deep: every chunk + SHA-256 match (the 5Ci)", d.ok && d.level == "deep", d.note);
+        c::Entry wrong = e; wrong.sha256 = std::string(64, '0');
+        check("deep: a different SHA-256 is a problem", !h::deep(wrong, *kb).ok);
+        check("deep: the wrong key cannot open it", !h::deep(e, *k4).ok);
+
+        // Cut off: a few bytes of the last chunk gone.
+        fs::copy_file(H / "big.txt.smsn", H / "cut.smsn");
+        const auto sz = fs::file_size(H / "cut.smsn");
+        std::uint64_t head = 0;
+        {
+            std::ifstream hin(H / "big.txt.smsn", std::ios::binary);
+            v::inspect(hin);
+            head = static_cast<std::uint64_t>(hin.tellg()) + 48;     // + header MAC + payload nonce
+        }
+        const std::uint64_t full = (sz - head) / 65552;               // 200000 bytes: 3 full chunks + a part
+        fs::resize_file(H / "cut.smsn", head + full * 65552 + 10);   // 10 bytes of the last chunk left
+        c::Entry cut = e; cut.sealed = (H / "cut.smsn").string();
+        check("quick: a cut-off file is caught without a key", !h::quick(cut, rs).ok, h::quick(cut, rs).note);
+        check("deep: ... and with one", !h::deep(cut, *kb).ok);
+        // Cut exactly at a chunk boundary: only the key can tell.
+        fs::copy_file(H / "big.txt.smsn", H / "cut2.smsn");
+        fs::resize_file(H / "cut2.smsn", head + full * 65552);         // the whole last chunk gone
+        c::Entry cut2 = e; cut2.sealed = (H / "cut2.smsn").string();
+        check("deep: a cut exactly between chunks is caught by the key", !h::deep(cut2, *kb).ok, h::deep(cut2, *kb).note);
+        c::Entry gone = e; gone.sealed = (H / "nope.smsn").string();
+        check("quick: missing is a problem", !h::quick(gone, rs).ok);
+
+        // Recorded (no PIN), merged, the latest wins; deep kept apart.
+        const c::Paths Q{T / "catalog-health"};
+        c::record(Q, e, rs);
+        check("check recorded with no PIN", c::record_check(Q, q, rs).empty());
+        auto bad = d; bad.ok = false; bad.note = "pretend"; bad.at = "2026-01-01T00:00:00Z";
+        c::record_check(Q, bad, rs);     // older: must not win
+        c::record_check(Q, d, rs);
+        const auto kq = c::load_key(Q);
+        auto keyq = c::open_key(kq, {kr.get()});
+        auto cat = c::Catalog::open(Q, *keyq, rs);
+        const auto last = cat.last_checks();
+        const auto deepest = cat.last_checks(true);
+        check("checks merged: the latest is the deep one, ok", last.count(e.sealed) && last.at(e.sealed).level == "deep" && last.at(e.sealed).ok);
+        check("the latest DEEP check is kept apart", deepest.count(e.sealed) && deepest.at(e.sealed).ok);
+        check("the inbox emptied (checks are merged like entries)", count_files(Q.inbox(), ".entry.smsn") == 0);
+        check("no name in the clear in the catalog folder", slurp(Q.db()).find("big.txt") == std::string::npos);
+
+        // s013 review: a record of the wrong shape never stops the catalog.
+        {
+            std::vector<v::Recipient> all = rs;
+            all.push_back(c::recipient(kq));
+            put(H / "odd.json", R"({"v":1,"type":"check","sealed":"/x","ok":"yes"})");
+            v::seal_file(H / "odd.json", Q.inbox() / "99999999999999999999-aaaaaa.entry.smsn", all);
+            put(H / "arr.json", R"([1,2,3])");
+            v::seal_file(H / "arr.json", Q.inbox() / "99999999999999999999-bbbbbb.entry.smsn", all);
+            c::record(Q, file_entry("after.txt", "/s/after.txt.smsn"), rs);
+            bool opened = false;
+            std::size_t items = 0;
+            try { auto again = c::Catalog::open(Q, *keyq, rs); opened = true; items = again.counts().items; }
+            catch (const std::exception& x) { std::cout << "    " << x.what() << "\n"; }
+            check("wrong-shaped records: the catalog still opens, the good entry merged", opened && items == 2);
+            check("...and the two set aside in inbox/damaged", count_files(Q.inbox() / "damaged", ".entry.smsn") == 2);
+        }
+
+        const std::time_t now = h::parse_iso(d.at);
+        check("state: checked now and fine", h::state(last.at(e.sealed), now) == h::State::Fine);
+        check("state: 31 days later it is due", h::state(last.at(e.sealed), now + 31 * 86400) == h::State::Due);
+        check("state: never checked is due", h::state(std::nullopt, now) == h::State::Due);
+        check("state: a failed check is a problem", h::state(bad, now) == h::State::Problem);
+        auto future = d; future.at = "2030-01-01T00:00:00Z";
+        check("state: a check from a wrong clock (the future) is not trusted", h::state(future, now) == h::State::Due);
+        check("quick: an empty keyring cannot pass a file", !h::quick(e, {}).ok);
+        std::atomic<bool> stop{true};
+        check("deep: stopped says so", h::deep(e, *kb, {}, &stop).note == "stopped");
     }
 
     fs::remove_all(T);

@@ -142,6 +142,7 @@ add_library(samson_catalog STATIC
     src/catalog/Catalog.cpp
     src/catalog/Lease.cpp
     src/catalog/Record.cpp
+    src/catalog/Health.cpp
 )
 target_include_directories(samson_catalog PUBLIC include)
 target_include_directories(samson_catalog PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
@@ -210,6 +211,7 @@ add_executable(samson
     # s006: Check & Restore -- the finished archives, and the listing window.
     src/RestorePage.cpp
     src/CatalogPage.cpp
+    src/HealthPage.cpp
     # s007: Containers (M5) -- LUKS2 disks in a file, opened with the YubiKey.
     src/ContainersPage.cpp
     src/BrowseWindow.cpp
@@ -217,11 +219,16 @@ add_executable(samson
     # and we do not link libadwaita). Needs no new dependency: the D-Bus and
     # GSettings calls are GIO, which gtkmm-4.0 already brings in.
     src/Appearance.cpp
+    # s013 (M9): the stylesheet, the sidebar, the panels.
+    src/Theme.cpp
+    src/Sidebar.cpp
+    src/Panels.cpp
     src/Shell.cpp
     src/Shell_zones.cpp
     src/Shell_bindings.cpp
     src/Shell_handlers.cpp
     src/Shell_helpers.cpp
+    src/Shell_frame.cpp
     src/AboutWindow.cpp
     src/ShortcutsDialog.cpp
     src/SecretDialog.cpp

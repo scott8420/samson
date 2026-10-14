@@ -6,7 +6,7 @@
 # and saves a screenshot per step. Scott's GNOME is the other channel.
 #
 #   tests/gui_keys_xvfb.sh [build-dir]     needs: xvfb, xdotool, imagemagick, dbus-run-session
-# Click points assume the 860x680 window at the top left (no window manager).
+# Click points assume the 1000x700 window at the top left (no window manager; s013).
 # Not covered: the guide's last step (PKCS#11) -- in the sandbox it fails as
 # it should ("is pcscd running?"), and that failure + Try Again is tested.
 set -uo pipefail
@@ -48,11 +48,11 @@ Xvfb :93 -screen 0 1100x750x24 >/dev/null 2>&1 & xpid=$!
 trap 'pkill -x samson; kill $xpid 2>/dev/null' EXIT
 sleep 1
 (cd $W && dbus-run-session -- "$B/samson" >>$W/app.log 2>&1 &); sleep 3
-c 39 225 1                                      # sidebar: Keys
+xdotool key ctrl+5; sleep 1                     # Keys (s013: Ctrl+5)
 shot k0
 
 echo "-- the guide: practice run on a factory-fresh key --"
-c 239 331 1.2; shot g1                           # Set Up a YubiKey...
+c 125 30 1.2; shot g1                            # Set Up (title bar)
 c 300 268; xdotool key ctrl+a; xdotool type "Spare"
 c 35 308                                        # Practice run
 c 480 479                                       # Continue
@@ -72,7 +72,7 @@ chk "practice: the log names the steps, no secrets" bash -c "grep -q 'guide: che
 c 501 479 1                                      # Close
 
 echo "-- the guide: slot 9d, a wrong PIN, a failure, Try Again --"
-c 239 331 1.2; c 480 479                         # Set Up (practice is off again), Continue
+c 125 30 1.2; c 480 479                          # Set Up (practice is off again), Continue
 c 260 129; xdotool type "000000"; xdotool key Return; sleep 0.5; c 480 479 1.5; shot g5
 chk "wrong PIN: back on the PIN page, one try spent" bash -c "grep -q 'wrong PIN -- 2 tries left' $W/app.log && [ \"\$(python3 -I -c \"import json; print(json.load(open('$W/yk.json'))['keys'][0]['pin_tries'])\")\" = 2 ]"
 c 260 129; xdotool type "654321"; xdotool key Return; sleep 0.8; c 480 479 2; shot g6
@@ -87,18 +87,19 @@ c 403 479 1; c 535 27 1                          # Back, then close the guide
 
 echo "-- paper key, Remove, Ctrl+Z --"
 BACK_X=373; BACK_Y=216    # the paper dialog's Back on its second page
-c 39 225 1
-c 391 331 1.2; shot p1                           # Add Paper Key...
+xdotool key ctrl+5; sleep 1
+c 194 30 1.2; shot p1                            # Paper Key (title bar)
 c 452 307 1                                      # I Have Written It Down -- then a wrong code
 
 xdotool type "AAAA BBBB CCCC"; xdotool key Return; sleep 0.8; shot p2
 chk "a wrong paper code is refused, nothing added" bash -c "! grep -q recovery $W/config/samson/keyring.json"
 c "$BACK_X" "$BACK_Y" 1; shot p3; c 317 307 1     # Back, then Cancel (discards the key)
 chk "Back, Cancel: dialog closed, no paper key" bash -c "! grep -q recovery $W/config/samson/keyring.json && ! xdotool search --name 'Paper Recovery Key' >/dev/null 2>&1 || ! xdotool search --onlyvisible --name 'Paper Recovery Key' >/dev/null 2>&1"
-c 813 192 1.2; shot r1                           # bin on the 5Ci row
+c 946 206 1.2; shot r1                           # trash can on the 5Ci row (s013: cards)
 c 437 148 1.2; shot r2                           # Remove
 chk "Remove takes the 5Ci out of the keyring" bash -c "! grep -q '\"5Ci\"' $W/config/samson/keyring.json && grep -q 'removed' $W/app.log"
 c 600 550 0.3; xdotool key ctrl+z; sleep 1.2; shot r3
+xdotool key ctrl+shift+i; sleep 0.8; c 80 298 1; shot r4-info; xdotool key ctrl+shift+i; sleep 0.5   # s013 CP2: 5Ci picked in the sidebar
 chk "Ctrl+Z puts it back, in place" python3 -I -c "import json,sys; k=json.load(open('$W/config/samson/keyring.json'))['keys']; sys.exit(0 if [e['label'] for e in k]==['5C NFC','5Ci'] else 1)"
 
 echo "-----------------------------------------------"

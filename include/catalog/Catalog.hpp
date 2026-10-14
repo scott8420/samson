@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,6 +42,7 @@ struct Entry {
     std::string kind;            // "file" | "folder" | "archive"
     std::string name;            // original name ("return.pdf", "Taxes", "yearly-2026-10-11")
     std::string source;          // where the original was (absolute), "" if unknown
+    std::string kept;            // s013: where the original is KEPT now (seal-done/...), "" if not moved
     std::string sealed;          // the .smsn (or the archive folder), absolute
     std::uint64_t size = 0;      // plaintext bytes (folder / archive: file bytes inside)
     std::uint64_t sealed_size = 0;
@@ -53,6 +55,18 @@ struct Entry {
     bool scanned = false;        // made by "Add sealed files" from the outside of the file only
 };
 std::string to_json(const Entry& e);
+
+// s013 (M9 Health): a check of a sealed item -- when, how deep, how it
+// went. Recorded like an entry (sealed into the inbox, no PIN) so no file
+// name ever sits in the clear; merged into the db's `checks` table.
+struct Check {
+    std::string sealed;          // the item's place (Entry::sealed)
+    std::string at;              // ISO 8601 UTC
+    std::string level;           // "quick" (no key) | "deep" (a YubiKey or the paper)
+    bool ok = false;
+    std::string note;            // plain words: what was found
+};
+std::string to_json(const Check& c);
 Entry from_json(const std::string& s);      // throws vault::Error(BadHeader) on a bad entry
 std::string now_iso();
 std::string new_id();
@@ -80,6 +94,8 @@ std::filesystem::path record(const Paths& p, Entry e, const std::vector<vault::R
 // The same, for callers whose seal must not fail because of the catalog:
 // returns "" on success, else why (the caller logs it -- never the names).
 std::string record_quietly(const Paths& p, const Entry& e, const std::vector<vault::Recipient>& rs) noexcept;
+// A check result, the same way (s013). "" = written.
+std::string record_check(const Paths& p, Check c, const std::vector<vault::Recipient>& rs) noexcept;
 
 // "Add sealed files" (s012): entries for the .smsn files and archive sets
 // under `dir`, from the outside only (name, size, date, where -- no key).
@@ -113,6 +129,8 @@ public:
     std::vector<Hit> search(const std::string& q, std::size_t limit = 500) const;
     std::vector<Entry> items(std::size_t limit = 0) const;          // newest first, no members
     std::optional<Entry> item(const std::string& id) const;         // with members
+    // s013: the latest check of each item, by its place; and the latest deep one.
+    std::map<std::string, Check> last_checks(bool deep_only = false) const;
 
     // Re-read the db from disk (another reader may have merged since) and
     // merge the inbox again. The window calls this when it is looked at.

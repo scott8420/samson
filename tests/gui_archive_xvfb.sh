@@ -63,8 +63,8 @@ chk "keyring ready + profile" bash -c "$B/samson-cli keys list | grep -q 'ready 
 
 echo "-- Archive page: Create --"
 app
-click 70 149; shot 01-archive-page
-click 800 645 6; shot 02-created
+xdotool key ctrl+3; sleep 1; shot 01-archive-page
+click 705 30 6; shot 02-created          # Create (s013: title bar)
 A=$(ls -d $W/Samson/outbox/yearly-* 2>/dev/null | head -1)
 chk "archive folder made, no .incomplete" bash -c "test -d '$A' && ! ls -d $W/Samson/outbox/*.incomplete 2>/dev/null"
 chk "parts of 128M" bash -c "test \$(stat -c %s '$A'/*.smsn.000) -eq 134217728"
@@ -72,7 +72,7 @@ chk "not-archived reported (the pipe)" logged "archive made: .* 1 not archived"
 chk "the archive verifies from the CLI" bash -c "$B/samson-cli archive verify '$A' >/dev/null 2>&1"
 
 echo "-- Archive page: Delete profile, Ctrl+Z --"
-click 805 79; shot 03-deleted
+click 940 85; shot 03-deleted            # Delete (the profile row)
 chk "Delete removed the profile file" test ! -e $P
 xdotool key ctrl+z; sleep 1; shot 04-undone
 chk "Ctrl+Z brought it back, folders and all" bash -c "grep -q Documents $P && grep -q Pictures $P"
@@ -80,22 +80,22 @@ chk "Ctrl+Z brought it back, folders and all" bash -c "grep -q Documents $P && g
 echo "-- Archive page: Cancel --"
 rm -rf "$A"
 head -c 1500000000 /dev/urandom > $W/src/Documents/big2.bin
-click 800 645 2.5; shot 05-running
-click 700 645 3; shot 06-cancelled
+click 705 30 2.5; shot 05-running
+click 640 30 3; shot 06-cancelled        # Cancel (left of Create while it runs)
 chk "Cancel left nothing in the outbox" bash -c "test -z \"\$(ls -A $W/Samson/outbox)\""
 chk "cancel logged" logged "archive create: cancelled"
 rm -f $W/src/Documents/big2.bin
-click 800 645 6
+click 705 30 6
 A=$(ls -d $W/Samson/outbox/yearly-* 2>/dev/null | head -1)
 chk "made again after the cancel" test -d "$A"
 
 echo "-- Check & Restore: Verify, Deep Verify (PIN), Browse, ticked restore --"
-click 70 187; shot 07-restore-page
-click 197 645 3; shot 08-verified
+xdotool key ctrl+4; sleep 1; shot 07-restore-page
+click 561 30 3; shot 08-verified         # Verify
 chk "Verify ok" logged "Verify: yearly-.* -- ok"
-click 293 645 2; xdotool type 123456; xdotool key Return; sleep 4; shot 09-deep
+click 633 30 2; xdotool type 123456; xdotool key Return; sleep 4; shot 09-deep   # Deep Verify
 chk "Deep verify ok (PIN, SoftHSM)" logged "Deep verify: yearly-.* -- ok"
-click 762 645 3; shot 10-browse
+click 705 30 3; shot 10-browse           # Restore (Browse & Restore)
 # rows: Documents/ (102), a.txt, big.bin, sub?, ... -- tick by searching
 xdotool mousemove 380 53 click 1; xdotool type "taxes"; sleep 1; shot 11-search
 click 38 102; shot 12-ticked          # the first match: Documents/taxes/
@@ -111,7 +111,7 @@ quit
 
 echo "-- Check & Restore: a damaged part is named --"
 printf '\x00' | dd of="$(ls "$A"/*.smsn.001)" bs=1 seek=5000000 conv=notrunc 2>/dev/null
-app; click 70 187; click 197 645 3; shot 14-damaged
+app; xdotool key ctrl+4; sleep 1; click 561 30 3; shot 14-damaged
 chk "damaged part caught" logged "Verify: yearly-.* -- problems"
 quit
 

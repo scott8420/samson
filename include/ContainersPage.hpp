@@ -1,5 +1,6 @@
 #pragma once
 #include "widgets/Widgets.hpp"
+#include "InfoView.hpp"
 #include "container/Container.hpp"
 #include "core/Boxes.hpp"
 #include "core/Runner.hpp"
@@ -49,6 +50,7 @@ public:
         std::function<std::vector<vault::Recipient>()> recipients;  // the keyring
         std::function<void(const std::string&, const std::string&)> alert;
         std::function<void()> journal_changed;                      // Undo / Redo labels
+        std::function<void()> changed;                              // s013: repainted -- the sidebar follows
     };
 
     explicit ContainersPage(Host host);
@@ -68,6 +70,17 @@ public:
     // Lock every open container in the list, on this thread. Returns the
     // ones that would not lock (a file in use), with why. `why` goes to the
     // log ("screen locked", "quit").
+    // s013 (M9): the title-bar tools (the Shell shows them while this page
+    // is up), the sidebar's view of the list, and a pick from the sidebar.
+    Gtk::Box& tools_start() { return m_tools_start; }
+    Gtk::Box& tools_end() { return m_tools_end; }
+    struct Brief { std::string id, name; bool open = false, def = false, exists = true; };
+    std::vector<Brief> brief() const;
+    std::string selected_id() const { return m_sel; }
+    void select(const std::string& id);
+    std::string summary() const;                 // "Test open · Private locked"
+    InfoView info() const;                       // s013 CP2: the picked container, for the info panel
+
     std::vector<std::string> lock_all(const std::string& why);
     bool any_open();
     // s011: the GNOME tile's Open -- select the file (adding it to the list
@@ -113,20 +126,23 @@ private:
     std::string        m_bus_error;
 
     widgets::Label          m_intro;
-    widgets::Button         m_new;
-    widgets::Button         m_add;
-    widgets::Button         m_reload;
+    widgets::Tool           m_new;
+    widgets::Tool           m_add;
+    widgets::Tool           m_reload;
     widgets::ScrolledWindow m_scroll;
     widgets::ListBox        m_list;
     widgets::Label          m_empty;
     widgets::Label          m_status;
     widgets::Button         m_show;
     widgets::ProgressBar    m_progress;
-    widgets::Button         m_remove;
-    widgets::Button         m_grow;
-    widgets::Button         m_cancel;
-    widgets::Button         m_lock;
-    widgets::Button         m_open;
+    widgets::Tool           m_remove;
+    widgets::Tool           m_grow;
+    widgets::Tool           m_cancel;
+    widgets::Tool           m_lock;
+    widgets::Tool           m_open;
+
+    Gtk::Box          m_tools_start{Gtk::Orientation::HORIZONTAL, 2};
+    Gtk::Box          m_tools_end{Gtk::Orientation::HORIZONTAL, 2};
 
     std::vector<Row>  m_rows;
     std::string       m_sel;

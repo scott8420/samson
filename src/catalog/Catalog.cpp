@@ -143,7 +143,7 @@ std::string now_iso() { return iso(std::time(nullptr)); }
 std::string new_id() { return v::hex_encode(v::crypto::random_bytes(8)); }
 
 std::string to_json(const Entry& e) {
-    json j = {{"v", 1}, {"id", e.id}, {"kind", e.kind}, {"name", e.name}, {"source", e.source},
+    json j = {{"v", 1}, {"id", e.id}, {"kind", e.kind}, {"name", e.name}, {"source", e.source}, {"kept", e.kept},
               {"sealed", e.sealed}, {"size", e.size}, {"sealed_size", e.sealed_size}, {"mtime", e.mtime},
               {"sealed_at", e.sealed_at}, {"sha256", e.sha256}, {"by", e.by},
               {"files", e.files}, {"dirs", e.dirs}, {"links", e.links}, {"scanned", e.scanned}};
@@ -163,6 +163,7 @@ Entry from_json(const std::string& s) {
         e.kind = j.at("kind").get<std::string>();
         e.name = j.value("name", "");
         e.source = j.value("source", "");
+        e.kept = j.value("kept", "");
         e.sealed = j.at("sealed").get<std::string>();
         e.size = j.value("size", std::uint64_t{0});
         e.sealed_size = j.value("sealed_size", std::uint64_t{0});
@@ -246,14 +247,39 @@ std::unique_ptr<v::SoftwareKey> open_key(const KeyFile& k, const std::vector<con
 }
 
 // ── writing ─────────────────────────────────────────────────────────────────
+namespace {
+fs::path write_record(const Paths& p, const std::string& s, const std::vector<v::Recipient>& rs);
+}
+
 fs::path record(const Paths& p, Entry e, const std::vector<v::Recipient>& rs) {
+    if (e.id.empty()) e.id = new_id();
+    if (e.sealed_at.empty()) e.sealed_at = now_iso();
+    return write_record(p, to_json(e), rs);
+}
+
+std::string to_json(const Check& c) {
+    json j = {{"v", 1}, {"type", "check"}, {"sealed", c.sealed}, {"at", c.at}, {"level", c.level}, {"ok", c.ok}, {"note", c.note}};
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::string record_check(const Paths& p, Check c, const std::vector<v::Recipient>& rs) noexcept {
+    try {
+        if (c.at.empty()) c.at = now_iso();
+        write_record(p, to_json(c), rs);
+        return "";
+    } catch (const std::exception& x) {
+        return x.what();
+    } catch (...) {
+        return "unknown error";
+    }
+}
+
+namespace {
+fs::path write_record(const Paths& p, const std::string& s, const std::vector<v::Recipient>& rs) {
     const KeyFile k = load_or_create_key(p, rs);
     const auto all = with_catalog(k, rs);
     v::check_policy(all);
-    if (e.id.empty()) e.id = new_id();
-    if (e.sealed_at.empty()) e.sealed_at = now_iso();
     ensure_dir(p);
-    const std::string s = to_json(e);
     const v::Bytes sealed = seal_bytes(reinterpret_cast<const std::uint8_t*>(s.data()), s.size(), all);
     // Named by the moment of writing, in nanoseconds: the merge takes them in
     // name order, so a later record of the same item always wins.
@@ -265,6 +291,7 @@ fs::path record(const Paths& p, Entry e, const std::vector<v::Recipient>& rs) {
     write_atomic(out, sealed.data(), sealed.size());
     return out;
 }
+}  // namespace
 
 std::string record_quietly(const Paths& p, const Entry& e, const std::vector<v::Recipient>& rs) noexcept {
     try { record(p, e, rs); return ""; }
@@ -353,14 +380,17 @@ const char* kSchema =
     "INSERT OR IGNORE INTO meta VALUES('v','1');"
     "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, kind TEXT, name TEXT, source TEXT, sealed TEXT,"
     " size INTEGER, sealed_size INTEGER, mtime INTEGER, sealed_at TEXT, sha256 TEXT, by TEXT,"
-    " files INTEGER, dirs INTEGER, links INTEGER, scanned INTEGER);"
+    " files INTEGER, dirs INTEGER, links INTEGER, scanned INTEGER, kept TEXT);"
     "CREATE INDEX IF NOT EXISTS items_sealed ON items(sealed);"
     "CREATE TABLE IF NOT EXISTS members(item TEXT, seq INTEGER, path TEXT, type TEXT, size INTEGER, mtime INTEGER);"
-    "CREATE INDEX IF NOT EXISTS members_item ON members(item, seq);";
+    "CREATE INDEX IF NOT EXISTS members_item ON members(item, seq);"
+    // s013 (Health): every check of an item, by its place.
+    "CREATE TABLE IF NOT EXISTS checks(sealed TEXT, at TEXT, level TEXT, ok INTEGER, note TEXT);"
+    "CREATE INDEX IF NOT EXISTS checks_sealed ON checks(sealed, at);";
 
 const char* kItemCols =
     "i.id, i.kind, i.name, i.source, i.sealed, i.size, i.sealed_size, i.mtime, i.sealed_at, i.sha256, i.by,"
-    " i.files, i.dirs, i.links, i.scanned";
+    " i.files, i.dirs, i.links, i.scanned, i.kept";
 
 class Stmt {
 public:
@@ -405,6 +435,7 @@ Entry row_item(const Stmt& s) {
     e.mtime = s.i64(7); e.sealed_at = s.str(8); e.sha256 = s.str(9); e.by = s.str(10);
     e.files = static_cast<std::uint64_t>(s.i64(11)); e.dirs = static_cast<std::uint64_t>(s.i64(12));
     e.links = static_cast<std::uint64_t>(s.i64(13)); e.scanned = s.i64(14) != 0;
+    e.kept = s.str(15);
     return e;
 }
 
@@ -426,12 +457,13 @@ bool upsert(sqlite3* db, const Entry& e) {
         }
         for (const auto& id : old) remove_item(db, id);
     }
-    Stmt(db, "INSERT INTO items VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)")
+    Stmt(db, "INSERT INTO items(id, kind, name, source, sealed, size, sealed_size, mtime, sealed_at, sha256, by,"
+              " files, dirs, links, scanned, kept) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)")
         .text(1, e.id).text(2, e.kind).text(3, e.name).text(4, e.source).text(5, e.sealed)
         .num(6, static_cast<std::int64_t>(e.size)).num(7, static_cast<std::int64_t>(e.sealed_size)).num(8, e.mtime)
         .text(9, e.sealed_at).text(10, e.sha256).text(11, e.by)
         .num(12, static_cast<std::int64_t>(e.files)).num(13, static_cast<std::int64_t>(e.dirs))
-        .num(14, static_cast<std::int64_t>(e.links)).num(15, e.scanned ? 1 : 0).run();
+        .num(14, static_cast<std::int64_t>(e.links)).num(15, e.scanned ? 1 : 0).text(16, e.kept).run();
     Stmt m(db, "INSERT INTO members VALUES(?1,?2,?3,?4,?5,?6)");
     std::int64_t seq = 0;
     for (const auto& x : e.members) {
@@ -510,6 +542,13 @@ void Catalog::load_db() {
             io("sqlite: the catalog does not load");
     }
     exec(m_db, kSchema);
+    // s013: a catalog made before "kept" gains the column (old rows: "").
+    bool has_kept = false;
+    {
+        Stmt s(m_db, "PRAGMA table_info(items)");
+        while (s.step()) if (s.str(1) == "kept") has_kept = true;
+    }
+    if (!has_kept) exec(m_db, "ALTER TABLE items ADD COLUMN kept TEXT");
 }
 
 std::size_t Catalog::merge_inbox() {
@@ -524,22 +563,62 @@ std::size_t Catalog::merge_inbox() {
     if (files.empty()) return 0;
 
     std::vector<fs::path> done;
-    std::size_t taken = 0, other = 0, damaged = 0;
+    std::size_t taken = 0, other = 0, damaged = 0, retry = 0;
     exec(m_db, "BEGIN");
     for (const auto& f : files) {
+        // s013 (review): one record, one savepoint -- a write that fails half
+        // way (a delete done, its insert not) is rolled back, never committed.
+        exec(m_db, "SAVEPOINT rec");
         try {
             std::ifstream in(f, std::ios::binary);
             v::Secret pt = open_bytes(in, {m_id});
             std::string s(reinterpret_cast<const char*>(pt.data()), pt.size());
             pt.wipe();
+            // s013: a check record, or an entry.
+            json j;
+            try { j = json::parse(s); } catch (const std::exception&) {}
+            if (j.is_object() && j.value("type", "") == "check") {
+                OPENSSL_cleanse(s.data(), s.size());
+                if (j.value("v", 0) != 1 || !j.contains("sealed")) bad("check of an unknown version");
+                auto str = [&](const char* k) {
+                    if (!j.contains(k)) return std::string();
+                    if (!j[k].is_string()) bad("check field of the wrong type");
+                    return j[k].get<std::string>();
+                };
+                if (j.contains("ok") && !j["ok"].is_boolean()) bad("check field of the wrong type");
+                Stmt(m_db, "INSERT INTO checks VALUES(?1,?2,?3,?4,?5)")
+                    .text(1, str("sealed")).text(2, str("at")).text(3, str("level"))
+                    .num(4, j.value("ok", false) ? 1 : 0).text(5, str("note")).run();
+                exec(m_db, "RELEASE rec");
+                ++taken;
+                done.push_back(f);
+                continue;
+            }
+            if (!j.is_object()) bad("entry is not a JSON object");
             const Entry e = from_json(s);
             OPENSSL_cleanse(s.data(), s.size());
             if (upsert(m_db, e)) ++taken;
+            exec(m_db, "RELEASE rec");
             done.push_back(f);
         } catch (const v::Error& x) {
+            exec(m_db, "ROLLBACK TO rec");
+            exec(m_db, "RELEASE rec");
+            if (x.code() == v::Errc::Io) {
+                // The db itself failed (not the record): left in the inbox, tried again next time.
+                ++retry;
+                continue;
+            }
             // Not ours (another catalog key) or damaged: kept, set aside, not retried.
             (x.code() == v::Errc::NoKey ? other : damaged)++;
             const fs::path aside = m_p.inbox() / (x.code() == v::Errc::NoKey ? "unread" : "damaged");
+            fs::create_directories(aside, ec);
+            fs::rename(f, aside / f.filename(), ec);
+        } catch (const std::exception&) {
+            // A record of the wrong shape (a field of another type): damaged, set aside.
+            exec(m_db, "ROLLBACK TO rec");
+            exec(m_db, "RELEASE rec");
+            ++damaged;
+            const fs::path aside = m_p.inbox() / "damaged";
             fs::create_directories(aside, ec);
             fs::rename(f, aside / f.filename(), ec);
         }
@@ -547,6 +626,7 @@ std::size_t Catalog::merge_inbox() {
     exec(m_db, "COMMIT");
     if (other) m_problems.push_back(std::to_string(other) + " catalog entries are for another catalog key (kept in inbox/unread)");
     if (damaged) m_problems.push_back(std::to_string(damaged) + " catalog entries did not read (kept in inbox/damaged)");
+    if (retry) m_problems.push_back(std::to_string(retry) + " catalog entries could not be taken in now (left in the inbox for next time)");
     if (!done.empty()) {
         save();
         for (const auto& f : done) fs::remove(f, ec);    // only after the db holding them is on disk
@@ -575,6 +655,17 @@ std::size_t Catalog::refresh() {
     const std::size_t n = merge_inbox();
     m_merged += n;
     return n;
+}
+
+std::map<std::string, Check> Catalog::last_checks(bool deep_only) const {
+    std::map<std::string, Check> out;
+    Stmt s(m_db, std::string("SELECT sealed, at, level, ok, note FROM checks") + (deep_only ? " WHERE level='deep'" : "") +
+                     " ORDER BY at, rowid");     // same second: the later written wins
+    while (s.step()) {
+        Check c{s.str(0), s.str(1), s.str(2), s.i64(3) != 0, s.str(4)};
+        out[c.sealed] = std::move(c);     // later rows win: the latest
+    }
+    return out;
 }
 
 Counts Catalog::counts() const {
@@ -634,7 +725,7 @@ std::vector<Hit> Catalog::search(const std::string& q, std::size_t limit) const 
     Stmt s(m_db, std::string("SELECT ") + kItemCols + ", m.path FROM members m JOIN items i ON i.id=m.item WHERE " +
                      where_m + " ORDER BY i.sealed_at DESC, m.seq LIMIT " + std::to_string(limit - out.size()));
     for (std::size_t k = 0; k < w.size(); ++k) s.text(static_cast<int>(k + 1), like(w[k]));
-    while (s.step()) out.push_back({row_item(s), s.str(15)});
+    while (s.step()) out.push_back({row_item(s), s.str(16)});
     return out;
 }
 

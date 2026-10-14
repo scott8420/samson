@@ -45,6 +45,29 @@ using SearchEntry    = Named<Gtk::SearchEntry>;   // s006
 using Stack          = Named<Gtk::Stack>;
 using StackSidebar   = Named<Gtk::StackSidebar>;
 
+// s013 (M9): a title-bar tool -- icon over a short label, Finder style. Its
+// set_label / set_icon_name change only their own part, so a page that
+// relabels its button ("Open" -> "Show in Files") keeps the icon.
+class ToolButton : public Gtk::Button {
+public:
+    ToolButton();
+    void set_tool(const std::string& icon, const std::string& label, const std::string& tip = "");
+    void set_label(const Glib::ustring& label);      // hides Gtk::Button's (which would drop the icon)
+    void set_icon_name(const Glib::ustring& icon);
+    Glib::ustring get_label() const { return m_text.get_text(); }
+private:
+    Gtk::Box   m_box{Gtk::Orientation::VERTICAL, 1};
+    Gtk::Image m_image;
+    Gtk::Label m_text;
+};
+using Tool = Named<ToolButton>;
+
+// A status dot (green on, grey off, amber warn) -- the sidebar and cards.
+enum class Dot { None, On, Off, Warn };
+Gtk::Widget* make_dot(Dot d);   // managed; nullptr for None
+// s013 CP3: a card's icon tile -- accent when `on`, grey when not.
+Gtk::Widget* make_tile(const std::string& icon, bool on, int size = 40);
+
 // A status line. "success" is the label's ordinary colour with a green
 // check in front (Scott, s006: green text was too dark to read); the other
 // classes ("error", "warning", "dim-label") colour the line.

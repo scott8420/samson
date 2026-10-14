@@ -31,7 +31,7 @@ trap 'pkill -x samson; kill $xpid 2>/dev/null' EXIT
 sleep 1
 app() { (dbus-run-session -- env "$@" "$B/samson" ${FILES[@]+"${FILES[@]}"} >>$W/app.log 2>&1 &); sleep 3; }
 quit() { pkill -x samson; sleep 0.7; }
-go() { xdotool mousemove 800 645 click 1; sleep 1.5; }       # the Seal / Open button
+go() { xdotool key ctrl+Return; sleep 1.5; }       # Seal / Open (s013: the button is in the title bar; its place moves with the title)
 logged() { grep -q "$1" $W/app.log; }
 
 echo "-- not ready: an empty keyring refuses to seal --"
@@ -66,6 +66,7 @@ go; shot 03-pin
 xdotool type --delay 20 999999; xdotool key Return; sleep 1.2; shot 04-wrong-pin
 chk "wrong PIN refused, dialog stays" logged "unlock 5C NFC: pin"
 xdotool type --delay 20 123456; xdotool key Return; sleep 3; shot 05-done
+xdotool mousemove 500 140 click 1; sleep 0.5; xdotool key ctrl+shift+i; sleep 0.8; shot 05b-info; xdotool key ctrl+shift+i; sleep 0.5   # s013 CP2: the info panel (eyes)
 chk "unlocked with the 5C NFC" logged "unlocked 5C NFC"
 chk "run: 3 sealed, 1 opened" logged "finished: 3 sealed, 1 opened"
 chk "sealed files beside originals" test -e $W/files/taxes.pdf.smsn -a -e $W/files/letter.txt.smsn -a -e $W/files/photos/p1.jpg.smsn

@@ -125,13 +125,12 @@ void CatalogPage::build() {
     m_search.set_placeholder_text("Search names -- also inside sealed folders and archives");
     m_search.set_hexpand(true);
     m_search.signal_search_changed().connect([this] { on_search(); });
-    m_add.set_label("Add Sealed Files…");
-    m_add.set_tooltip_text("Files sealed before the catalog existed: a folder of them is looked at from the outside "
+    m_add.set_tool("list-add-symbolic", "Add Sealed", "Add Sealed Files… -- files sealed before the catalog existed: a folder of them is looked at from the outside "
                            "(name, size, date, where) -- no PIN");
     m_add.signal_clicked().connect([this] { on_add_sealed(); });
     row->append(m_search);
-    row->append(m_add);
     append(*row);
+    m_tools_start.append(m_add);
 
     // Results on the left, what is known of the selected one on the right.
     auto panes = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
@@ -153,6 +152,7 @@ void CatalogPage::build() {
         if (m_sel >= 0 && m_cat) m_item = m_cat->item(m_hits[static_cast<std::size_t>(m_sel)].item.id);
         repaint_detail();
         update_buttons();
+        if (m_host.changed) m_host.changed();
     });
     m_results.set_activate_on_single_click(false);      // a click picks; a double-click opens
     m_results.signal_row_activated().connect([this](Gtk::ListBoxRow*) { on_open(); });
@@ -217,23 +217,17 @@ void CatalogPage::build() {
     m_progress.set_visible(false);
     append(m_progress);
 
-    auto bar = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-    m_reveal.set_label("Show Sealed File");
-    m_reveal.set_tooltip_text("The sealed file (or archive folder) in Files");
+    m_reveal.set_tool("folder-open-symbolic", "Show Sealed", "Show Sealed File -- the sealed file (or archive folder) in Files");
     m_reveal.signal_clicked().connect([this] { on_reveal(); });
-    auto spacer = Gtk::make_managed<Gtk::Box>();
-    spacer->set_hexpand(true);
-    m_cancel.set_label("Cancel");
+    m_cancel.set_tool("process-stop-symbolic", "Cancel");
     m_cancel.signal_clicked().connect([this] { on_cancel(); });
-    m_open.set_label("Open");
+    m_open.set_tool("changes-allow-symbolic", "Open");
     m_open.add_css_class("suggested-action");
     m_open.set_tooltip_text("Open it into the RAM folder -- YubiKey (PIN, touch) or the paper code");
     m_open.signal_clicked().connect([this] { on_open(); });
-    bar->append(m_reveal);
-    bar->append(*spacer);
-    bar->append(m_cancel);
-    bar->append(m_open);
-    append(*bar);
+    m_tools_end.append(m_reveal);
+    m_tools_end.append(m_cancel);
+    m_tools_end.append(m_open);
 
     // While the page is up, notice a lease that ended elsewhere (the tile's
     // Lock All, a terminal, the time running out).
@@ -461,6 +455,9 @@ void CatalogPage::repaint_detail() {
     else if (e.sealed_size) t += "<b>Sealed size</b>  " + esc(human(e.sealed_size)) + "\n";
     t += "<b>Sealed</b>  " + esc(when(e.sealed_at)) + (e.by.empty() || e.by == "scan" ? "" : "  by " + esc(e.by)) + "\n";
     if (!e.source.empty()) t += "<b>From</b>  " + esc(tilde(e.source)) + "\n";
+    if (!e.kept.empty())
+        t += "<b>Kept</b>  " + esc(tilde(e.kept)) +
+             (fs::exists(fs::symlink_status(e.kept, ec)) ? "" : "  <span alpha='60%'>(not there now)</span>") + "\n";
     t += "<b>Where</b>  " + esc(tilde(e.sealed)) +
          (there ? "" : "  <span foreground='#e01b24' weight='bold'>✗ not there now</span>") + "\n";
     if (!e.sha256.empty()) t += "<b>SHA-256</b>  <tt><small>" + esc(e.sha256) + "</small></tt>\n";
@@ -720,8 +717,35 @@ void CatalogPage::update_buttons() {
     m_reveal.set_sensitive(static_cast<bool>(m_item));
     m_cancel.set_visible(run);
     m_cancel.set_sensitive(run && m_kind == Kind::Open);
+    if (open != m_was_open) {
+        m_was_open = open;
+        if (m_host.changed) m_host.changed();
+    }
 }
+
+std::string CatalogPage::summary() const { return m_cat ? "Unlocked -- search needs no PIN" : "Locked"; }
 
 Gtk::Window* CatalogPage::window() { return dynamic_cast<Gtk::Window*>(get_root()); }
 
+
+InfoView CatalogPage::info() const {
+    InfoView v;
+    v.empty = m_cat ? "Search, then pick something." : "The catalog is locked -- Unlock… to search it.";
+    if (!m_item) return v;
+    const auto& e = *m_item;
+    v.icon = e.kind == "file" ? "text-x-generic-symbolic" : e.kind == "folder" ? "folder-symbolic" : "package-x-generic-symbolic";
+    v.title = e.name;
+    v.subtitle = kind_word(e);
+    if (e.size) v.rows.push_back({"Size", human(e.size) + (e.sealed_size ? " (" + human(e.sealed_size) + " sealed)" : "")});
+    v.rows.push_back({"Sealed", when(e.sealed_at) + (e.by.empty() || e.by == "scan" ? "" : " by " + e.by)});
+    if (!e.source.empty()) v.rows.push_back({"From", tilde(e.source)});
+    if (!e.kept.empty()) v.rows.push_back({"Kept", tilde(e.kept)});
+    std::error_code ec;
+    v.rows.push_back({"Where", tilde(e.sealed) + (fs::exists(e.sealed, ec) ? "" : "  (not there now)")});
+    if (e.kind != "file" && !e.scanned)
+        v.rows.push_back({"Holds", std::to_string(e.files) + " files, " + std::to_string(e.dirs) + " folders"});
+    if (!e.sha256.empty()) v.rows.push_back({"SHA-256", e.sha256});
+    v.note = "The catalog knows names, sizes, dates and places -- never what is in a file.";
+    return v;
+}
 }  // namespace samson

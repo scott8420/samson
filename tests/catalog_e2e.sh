@@ -155,6 +155,7 @@ has "minutes.txt  \[file\]" "a real seal is a file, not 'from outside'"
 expect "peek it" S catalog peek minutes.txt
 has "sha256  $(sha256sum "$w/files/minutes.txt" | cut -c1-64)" "peek shows the plaintext SHA-256 (matches sha256sum)"
 has "by cli" "peek: sealed by cli"
+! grep -q "^    kept" "$w/out" && ok "CLI seal: no kept line (original not moved)" || bad "CLI seal: kept line"
 export SAMSON_HOT_DIR="$w/hot"
 mkdir -p "$w/files/Receipts/2026"; echo r1 > "$w/files/Receipts/2026/hardware store.pdf"; echo r2 > "$w/files/Receipts/gas.pdf"
 expect "right-click Seal a folder (hot seal)" S hot seal "$w/files/Receipts"
@@ -163,6 +164,7 @@ has "inside Receipts" "found inside Receipts"
 has "Receipts/2026/hardware store.pdf" "the path inside"
 expect "peek the folder" S catalog peek Receipts
 has "by right-click" "folder: sealed by right-click"
+has "kept    $SAMSON_HOT_DIR/seal-done/Receipts" "folder: kept in seal-done (s013)"
 has "holds   2 files, 2 folders" "folder: counts"
 mkdir -p "$w/src/Pictures/2019"; echo jpg > "$w/src/Pictures/2019/lake sunset.jpg"
 expect "archive init" S archive init yearly --outbox "$w/outbox" "$w/src/Pictures"
@@ -172,6 +174,20 @@ expect "search inside the archive" S catalog search sunset
 has "Pictures/2019/lake sunset.jpg" "an archive's listing is searchable"
 expect "peek the archive" S catalog peek "yearly-$(date +%F)"
 has "\[archive\]" "the archive is an archive"
+
+echo "-- s013 Health: quick (no key), deep (PIN), a damaged file caught, results recorded --"
+expect "catalog check: everything, no key" S catalog check
+has "quick check: .* ok, 0 problems" "quick: every item fine"
+expect "catalog check --deep minutes (PIN once)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog check --deep minutes"
+has "SHA-256 matches the seal's" "deep: minutes.txt read through, SHA-256 matches"
+m=$(ls "$w/files/"minutes.txt.smsn); cp "$m" "$w/minutes.bak"
+printf 'X' | dd of="$m" bs=1 seek=300 conv=notrunc 2>/dev/null
+expect_fail "deep check of a damaged file: exit 1" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog check --deep minutes"
+has "PROBLEM minutes.txt" "deep: the damaged byte is caught"
+cp "$w/minutes.bak" "$m"
+! grep -rqa "minutes" "$catdir" && ok "no name in the clear in the catalog folder (checks are sealed)" || bad "a name in the clear"
+expect "the checks merged into the catalog" S catalog list
+! ls "$catdir"/inbox/*.entry.smsn >/dev/null 2>&1 && ok "inbox empty: checks merged" || bad "inbox not merged"
 
 echo "-- the hot folder (samsond) records; Lock All ends the lease --"
 "$build/samsond" --keyring "$ring" --settle 300 </dev/null >/dev/null 2>"$w/d.log" & d=$!
@@ -185,6 +201,7 @@ grep -q "sealed and proved 1 file" "$w/d.log" && ok "samsond sealed the drop" ||
 expect "search finds the hot-folder seal" S catalog search dropped
 expect "peek: by hot" S catalog peek "dropped note.txt"
 has "by hot" "hot-folder seal recorded by hot"
+has "kept    $SAMSON_HOT_DIR/seal-done/dropped note.txt" "hot: kept in seal-done (s013)"
 out=$(G -m io.github.example.Samson.Daemon1.LockAll)
 [[ $out == "(@as [],)" ]] && ok "tile Lock All (nothing open)" || { bad "tile Lock All"; echo "$out"; }
 grep -q "catalog lease ended" "$w/d.log" && ok "Lock All ended the catalog lease (journal says so)" || { bad "Lock All ended the lease"; cat "$w/d.log"; }

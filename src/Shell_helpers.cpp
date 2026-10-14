@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "HealthPage.hpp"
 #include "ContainersPage.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
@@ -299,6 +300,7 @@ void Shell::repaint_files() {  // helper: the list from the model + row states
     m_files_scroll.set_visible(!empty);
     m_painting = false;
     update_actions();
+    refresh_info();
 }
 
 void Shell::repaint_keys() {  // helper: the Keys page
@@ -309,12 +311,17 @@ void Shell::repaint_keys() {  // helper: the Keys page
         try { toks = m_mod->tokens(); } catch (const std::exception& e) { tok_err = e.what(); }
     }
     int piv = 0, rec = 0;
+    m_plugged.clear();
+    for (const auto& t : toks) m_plugged.insert(t.serial);
     for (const auto& e : m_ring.entries()) {
         (e.kind == v::KeyKind::Piv ? piv : rec)++;
-        auto row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
-        row->set_margin(8);
-        auto icon = Gtk::make_managed<Gtk::Image>();
-        icon->set_from_icon_name(e.kind == v::KeyKind::Piv ? "auth-smartcard-symbolic" : "document-edit-symbolic");
+        auto row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
+        row->set_margin(10);
+        bool plugged = false;
+        for (const auto& t : toks) plugged = plugged || t.serial == e.serial;
+        // s013 CP3: a card -- the tile lit while the YubiKey is plugged in (the paper key: always).
+        auto* icon = widgets::make_tile(e.kind == v::KeyKind::Piv ? "auth-smartcard-symbolic" : "document-edit-symbolic",
+                                        e.kind != v::KeyKind::Piv || plugged);
         auto text = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
         text->set_hexpand(true);
         auto name = Gtk::make_managed<Gtk::Label>();
@@ -334,7 +341,7 @@ void Shell::repaint_keys() {  // helper: the Keys page
         } else {
             bool here = false;
             for (const auto& t : toks) here = here || t.serial == e.serial;
-            if (here) where->set_markup(widgets::ok_mark() + "plugged in");
+            if (here) where->set_text("plugged in");
             else { where->set_text(tok_err.empty() ? "not plugged in" : "can't check"); where->add_css_class("dim-label"); }
             if (!tok_err.empty()) where->set_tooltip_text(tok_err);
         }
@@ -347,6 +354,8 @@ void Shell::repaint_keys() {  // helper: the Keys page
         rm->signal_clicked().connect([this, fp = e.key.fingerprint_hex()] { on_remove_key(fp); });
         row->append(*icon);
         row->append(*text);
+        if (e.kind == v::KeyKind::Piv)
+            if (auto* d = widgets::make_dot(plugged ? widgets::Dot::On : widgets::Dot::Off)) row->append(*d);
         row->append(*where);
         row->append(*rm);
         m_keys_list.append(*row);
@@ -364,6 +373,7 @@ void Shell::repaint_keys() {  // helper: the Keys page
     m_keys_paper.set_sensitive(!has_paper);
     m_keys_paper.set_tooltip_text(has_paper ? "The keyring has its paper key. To replace it, remove the old one first."
                                             : "Make the paper recovery key: written by hand, kept in the safe");
+    queue_sidebar();
     m_keys_unlocked.set_text(m_identity ? "Unlocked: " + m_identity_label + " -- until Lock or Quit."
                                         : "Locked. Opening a file will ask for a YubiKey PIN or the paper code.");
 }
@@ -383,6 +393,7 @@ void Shell::update_actions() {  // helper: what can be pressed now
     else if (opens) go = "Open " + std::to_string(opens);
     else go = "Seal";
     m_go_button.set_label(go);
+    m_go_button.set_icon_name(opens && !seals ? "changes-allow-symbolic" : "changes-prevent-symbolic");
     if (m_act_go)     m_act_go->set_enabled(!running && (seals + opens) > 0);
     if (m_act_remove) m_act_remove->set_enabled(!running && !m_sel.empty());
     if (m_act_clear)  m_act_clear->set_enabled(!running && m_files.count() > 0);
@@ -396,11 +407,14 @@ void Shell::update_actions() {  // helper: what can be pressed now
     if (m_containers) m_containers->refresh();
     if (m_restore) m_restore->refresh();
     if (m_catalog) m_catalog->refresh();
+    if (m_health) m_health->refresh();
     m_cancel_button.set_visible(running && !m_task_is_test);
     m_show_button.set_visible(m_opened_any);
     m_add_button.set_sensitive(!running);
-    m_lock_button.set_visible(static_cast<bool>(m_identity));
-    m_lock_button.set_tooltip_text("Lock -- forget " + (m_identity_label.empty() ? std::string("the key") : m_identity_label));
+    m_lock_button.set_icon_name(m_identity ? "changes-allow-symbolic" : "changes-prevent-symbolic");
+    m_lock_button.set_tooltip_text(m_identity ? "Unlocked with " + m_identity_label + " -- click to lock (Ctrl+L)"
+                                              : "Locked -- nothing unlocked");
+    sync_header();
 }
 
 bool Shell::on_archive_page() const {  // helper

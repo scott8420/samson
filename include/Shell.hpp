@@ -1,5 +1,7 @@
 #pragma once
 #include "widgets/Widgets.hpp"
+#include "Panels.hpp"
+#include "Sidebar.hpp"
 #include "core/Files.hpp"
 #include "core/Runner.hpp"
 #include "core/Ring.hpp"
@@ -10,9 +12,12 @@
 #include <giomm/menu.h>
 #include <giomm/simpleaction.h>
 #include <glibmm/dispatcher.h>
+#include <gtkmm/revealer.h>
+#include <gtkmm/togglebutton.h>
 
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -51,6 +56,7 @@ class SecretDialog;
 class ArchivePage;
 class RestorePage;
 class CatalogPage;
+class HealthPage;
 class ContainersPage;
 class PaperKeyDialog;
 class KeysHelp;
@@ -75,13 +81,16 @@ public:
 
 private:
     // ── zones ──────────────────────────────────────────────────────────────
-    void build_shell();                          // category: zone: window, header, sidebar + stack
+    void build_shell();                          // category: zone: window, header, panels, sidebar + stack
+    void add_page(Gtk::Widget& page, const std::string& name, const std::string& title,
+                  Gtk::Widget& tools_start, Gtk::Widget& tools_end);   // category: zone: stack + its title-bar tools
     void build_files_page();                     // category: zone: the Files page
     void build_keys_page();                      // category: zone: the Keys page
     void build_archive_page();                   // category: zone: the Archive page (ArchivePage)
     void build_restore_page();                   // category: zone: Check & Restore (RestorePage)
     void build_containers_page();                // category: zone: Containers (ContainersPage, M5)
     void build_catalog_page();                   // category: zone: Catalog (CatalogPage, M8)
+    void build_health_page();                    // category: zone: Health (HealthPage, M9 CP4)
     void watch_screen_lock();                    // category: bindings: lock containers when the screen locks
     Glib::RefPtr<Gio::Menu> build_menu();        // category: zone: hamburger model
 
@@ -131,15 +140,50 @@ private:
     bool on_close_request_shell();               // category: handler: X / Quit -- ask if a run is going
     std::vector<std::string> selected_ids() const;   // category: helper
 
+    // s013 (M9): the sidebar, the title, the panels.
+    void queue_sidebar();                        // category: helper: one sidebar repaint per idle
+    void repaint_sidebar();                      // category: helper: groups from the pages; skipped if unchanged
+    void sync_header();                          // category: helper: title, one line, the page's tools
+    std::string page_name() const;               // category: helper: the visible page
+    std::string page_key() const;                // category: helper: what is picked on it (sidebar)
+    void on_side_pick(const std::string& page, const std::string& key);   // category: handler
+    void set_panel(bool sidebar, bool open);     // category: handler: toggles, keys, the info ✕
+    void sync_panel_toggles();                   // category: helper
+    void save_prefs();                           // category: helper: ~/.config/samson/window.ini
+    void refresh_info();                         // category: helper: the info panel, from the visible page (CP2)
+    InfoView files_info() const;                 // category: helper: the picked file(s)
+    InfoView keys_info() const;                  // category: helper: the key picked in the sidebar, or the keyring
+
     // Titlebar.
     widgets::Button     m_logo_button;
     widgets::Button     m_lock_button;     // shown while a key is unlocked
     widgets::MenuButton m_menu_button;
 
-    // Body.
+    // Title (s013): the page's name and one line about it; its tools.
+    widgets::Label        m_title;
+    widgets::Label        m_subtitle;
+    Gtk::Stack            m_tools_start;
+    Gtk::Stack            m_tools_end;
+    Gtk::ToggleButton     m_side_toggle;
+    Gtk::ToggleButton     m_info_toggle;
+    std::map<std::string, std::string> m_page_titles;
+
+    // Body: [sidebar][handle][pages][handle][info] (s013, after Folio).
     widgets::Box          m_body;
-    widgets::StackSidebar m_sidebar;
+    Sidebar               m_side;
+    Gtk::Revealer         m_side_rev;
     widgets::Stack        m_stack;
+    widgets::ScrolledWindow m_pages;            // the stack; scrolls sideways rather than grow the window
+    InfoPanel             m_info;
+    Gtk::Revealer         m_info_rev;
+    std::unique_ptr<PanelHandle> m_lhandle;
+    std::unique_ptr<PanelHandle> m_rhandle;
+    WindowPrefs           m_prefs;
+    std::string           m_side_sig;           // what the sidebar shows now (skip a same repaint)
+    bool                  m_side_queued = false;
+    bool                  m_syncing = false;
+    std::set<std::string> m_plugged;            // YubiKey serials plugged in at the last look
+    std::string           m_keys_pick;          // a key picked in the sidebar (fingerprint)
 
     // Files page.
     widgets::Box            m_files_page;
@@ -148,25 +192,27 @@ private:
     widgets::Label          m_drop_hint;
     widgets::ScrolledWindow m_files_scroll;
     widgets::ListBox        m_files_list;
-    widgets::Button         m_add_button;
-    widgets::Button         m_remove_button;
-    widgets::Button         m_clear_button;
-    widgets::Button         m_show_button;
-    widgets::Button         m_cancel_button;
-    widgets::Button         m_go_button;
+    widgets::Tool           m_add_button;
+    widgets::Tool           m_remove_button;
+    widgets::Tool           m_clear_button;
+    widgets::Tool           m_show_button;
+    widgets::Tool           m_cancel_button;
+    widgets::Tool           m_go_button;
 
     // Keys page.
     widgets::Box     m_keys_page;
     widgets::Label   m_keys_status;
     widgets::ListBox m_keys_list;
     widgets::Label   m_keys_unlocked;
-    widgets::Button  m_keys_refresh;
-    widgets::Button  m_keys_test;
-    widgets::Button  m_keys_lock;
+    widgets::Tool    m_keys_refresh;
+    widgets::Tool    m_keys_test;
+    widgets::Tool    m_keys_lock;
     widgets::Label   m_keys_result;    // the key test says how it went HERE, where it was pressed
-    widgets::Button  m_keys_setup;     // Set Up a YubiKey... (s008)
-    widgets::Button  m_keys_paper;     // Add Paper Key... (s008)
-    widgets::Button  m_keys_howto;     // How Keys Work (s008)
+    widgets::Tool    m_keys_setup;     // Set Up a YubiKey... (s008)
+    widgets::Tool    m_keys_paper;     // Add Paper Key... (s008)
+    widgets::Tool    m_keys_howto;     // How Keys Work (s008)
+    Gtk::Box         m_files_tools_s{Gtk::Orientation::HORIZONTAL, 2}, m_files_tools_e{Gtk::Orientation::HORIZONTAL, 2};
+    Gtk::Box         m_keys_tools_s{Gtk::Orientation::HORIZONTAL, 2}, m_keys_tools_e{Gtk::Orientation::HORIZONTAL, 2};
 
     // The list (journaled) and each row's run state (not journaled: a run
     // writes new files on disk, not the list).
@@ -219,6 +265,7 @@ private:
     std::unique_ptr<RestorePage>     m_restore;
     std::unique_ptr<ContainersPage>  m_containers;
     std::unique_ptr<CatalogPage>     m_catalog;
+    std::unique_ptr<HealthPage>      m_health;
     unsigned                         m_screen_sub = 0;     // org.gnome.ScreenSaver ActiveChanged
     bool                             m_leave_open = false; // quit chosen with a container that would not lock
 };

@@ -8,6 +8,7 @@
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
+#include "HealthPage.hpp"
 #include "SecretDialog.hpp"
 #include "ShortcutsDialog.hpp"
 #include "Log.hpp"
@@ -21,9 +22,11 @@ Shell::Shell()
     : m_logo_button("shell.logo_button"),
       m_lock_button("shell.lock_button"),
       m_menu_button("shell.menu_button"),
+      m_title("shell.title"),
+      m_subtitle("shell.subtitle"),
       m_body("shell.body", Gtk::Orientation::HORIZONTAL),
-      m_sidebar("shell.sidebar"),
       m_stack("shell.stack"),
+      m_pages("shell.pages"),
       m_files_page("files.page", Gtk::Orientation::VERTICAL, 8),
       m_banner("files.banner", Gtk::Orientation::HORIZONTAL, 8),
       m_banner_text("files.banner.text"),
@@ -60,6 +63,7 @@ Shell::~Shell() {
     if (m_archive) m_archive->stop_run();   // a create in progress stops and deletes its half-made folder
     if (m_restore) m_restore->stop_run();   // a restore keeps what it had as .INCOMPLETE
     if (m_catalog) m_catalog->stop_run();
+    if (m_health) m_health->stop_run();
     if (m_containers) m_containers->stop_run();   // a container being made is removed
     m_runner.cancel();
     m_runner.join();   // the worker may hold m_identity: stop it first
@@ -72,7 +76,8 @@ void Shell::build_ui() {
     build_archive_page(); // zone
     build_restore_page(); // zone
     build_keys_page();   // zone
-    build_catalog_page(); // zone (M8: last, after Keys, for now -- M9 folds the sidebar into a tree)
+    build_catalog_page(); // zone (M8; s013: under Library in the sidebar)
+    build_health_page();  // zone (s013, M9 CP4: under Library, after Catalog)
     bind_actions();      // bindings
     watch_screen_lock(); // bindings
     load_keys();         // helper
@@ -80,6 +85,8 @@ void Shell::build_ui() {
     repaint_files();
     repaint_keys();
     update_actions();
+    repaint_sidebar();
+    sync_header();
     if (auto lg = log::get(log::Area::Shell)) lg->info("ready");
 }
 

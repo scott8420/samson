@@ -17,6 +17,7 @@
 #include <giomm/liststore.h>
 
 #include <sys/statvfs.h>
+#include <gtkmm/levelbar.h>
 
 #include <ctime>
 
@@ -102,27 +103,26 @@ void ContainersPage::build() {
     m_intro.set_markup("<b>Containers</b>  <span alpha='60%'>encrypted disks kept in a single file</span>");
     m_intro.set_xalign(0.0f);
     m_intro.set_hexpand(true);
-    m_new.set_label("New Container…");
+    m_new.set_tool("list-add-symbolic", "New", "Make a new container -- an encrypted disk in a file");
     m_new.signal_clicked().connect([this] { on_new(); });
-    m_add.set_label("Add Existing…");
-    m_add.set_tooltip_text("A container made earlier, or copied here from elsewhere (only the list changes)");
+    m_add.set_tool("document-open-symbolic", "Add", "Add Existing… -- a container made earlier, or copied here from elsewhere (only the list changes)");
     m_add.signal_clicked().connect([this] { on_add_existing(); });
-    m_reload.set_icon_name("view-refresh-symbolic");
-    m_reload.set_tooltip_text("Look again");
+    m_reload.set_tool("view-refresh-symbolic", "Refresh", "Look again");
     m_reload.signal_clicked().connect([this] { reload(); });
     top->append(m_intro);
-    top->append(m_new);
-    top->append(m_add);
-    top->append(m_reload);
     append(*top);
+    m_tools_start.append(m_new);
+    m_tools_start.append(m_add);
+    m_tools_start.append(m_reload);
 
     m_list.set_selection_mode(Gtk::SelectionMode::SINGLE);
-    m_list.add_css_class("boxed-list");
+    m_list.add_css_class("cards");
     m_list.signal_selected_rows_changed().connect([this] {
         if (m_painting) return;
         auto* row = m_list.get_selected_row();
         m_sel = row ? std::string(row->get_name()) : std::string();
         update_buttons();
+        if (m_host.changed) m_host.changed();
     });
     // Double-click: open it, or show it when it is already open.
     m_list.signal_row_activated().connect([this](Gtk::ListBoxRow*) {
@@ -169,29 +169,22 @@ void ContainersPage::build() {
     m_progress.set_visible(false);
     append(m_progress);
 
-    auto bar = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-    m_remove.set_label("Remove from List");
-    m_remove.set_tooltip_text("Only the list changes -- the file stays where it is (Ctrl+Z puts it back)");
+    m_remove.set_tool("list-remove-symbolic", "Remove", "Remove from List -- only the list changes; the file stays where it is (Ctrl+Z puts it back)");
     m_remove.signal_clicked().connect([this] { on_remove(); });
-    m_grow.set_label("Grow…");
-    m_grow.set_tooltip_text("Make a locked container bigger");
+    m_grow.set_tool("zoom-fit-best-symbolic", "Grow", "Grow… -- make a locked container bigger");
     m_grow.signal_clicked().connect([this] { on_grow(); });
-    auto spacer = Gtk::make_managed<Gtk::Box>();
-    spacer->set_hexpand(true);
-    m_cancel.set_label("Cancel");
+    m_cancel.set_tool("process-stop-symbolic", "Cancel");
     m_cancel.signal_clicked().connect([this] { on_cancel(); });
-    m_lock.set_label("Lock");
+    m_lock.set_tool("changes-prevent-symbolic", "Lock", "Lock the picked container");
     m_lock.signal_clicked().connect([this] { on_lock(); });
-    m_open.set_label("Open");
+    m_open.set_tool("changes-allow-symbolic", "Open", "Open with your YubiKey (PIN, touch)");
     m_open.add_css_class("suggested-action");
     m_open.signal_clicked().connect([this] { on_open(); });
-    bar->append(m_remove);
-    bar->append(m_grow);
-    bar->append(*spacer);
-    bar->append(m_cancel);
-    bar->append(m_lock);
-    bar->append(m_open);
-    append(*bar);
+    m_tools_end.append(m_remove);
+    m_tools_end.append(m_grow);
+    m_tools_end.append(m_cancel);
+    m_tools_end.append(m_lock);
+    m_tools_end.append(m_open);
 
     // Containers dropped from GNOME Files join the list.
     auto drop = Gtk::DropTarget::create(GDK_TYPE_FILE_LIST, Gdk::DragAction::COPY);
@@ -680,11 +673,11 @@ void ContainersPage::repaint() {
     for (const auto& r : m_rows) {
         auto row = Gtk::make_managed<Gtk::ListBoxRow>();
         row->set_name(r.id);
-        auto hb = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
-        hb->set_margin(8);
-        auto icon = Gtk::make_managed<Gtk::Image>();
+        auto hb = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
+        hb->set_margin(10);
         const bool open = !r.st.mount.empty();
-        icon->set_from_icon_name(open ? "drive-harddisk-symbolic" : "changes-prevent-symbolic");
+        // s013 CP3: a card -- the tile lit while open, grey while locked.
+        auto* icon = widgets::make_tile(open ? "drive-harddisk-symbolic" : "changes-prevent-symbolic", open && r.exists);
         auto text = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
         text->set_hexpand(true);
         auto nm = Gtk::make_managed<Gtk::Label>();
@@ -697,17 +690,44 @@ void ContainersPage::repaint() {
         sub->set_text(r.exists ? box::human_size(r.size) + "   " + tilde(r.id) : "missing: " + tilde(r.id));
         text->append(*nm);
         text->append(*sub);
+        // Open: how full it is (the mounted filesystem's own count).
+        struct statvfs fsv{};
+        if (open && ::statvfs(r.st.mount.c_str(), &fsv) == 0 && fsv.f_blocks > 0) {
+            const std::uint64_t total = static_cast<std::uint64_t>(fsv.f_blocks) * fsv.f_frsize;
+            const std::uint64_t avail = static_cast<std::uint64_t>(fsv.f_bavail) * fsv.f_frsize;
+            const std::uint64_t used = total > avail ? total - avail : 0;
+            auto bar = Gtk::make_managed<Gtk::LevelBar>();
+            bar->add_css_class("usage");
+            bar->set_min_value(0.0);
+            bar->set_max_value(1.0);
+            bar->set_value(total ? static_cast<double>(used) / static_cast<double>(total) : 0.0);
+            bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_LOW);
+            bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_HIGH);
+            bar->remove_offset_value(GTK_LEVEL_BAR_OFFSET_FULL);
+            bar->set_margin_top(4);
+            bar->set_size_request(180, -1);
+            bar->set_halign(Gtk::Align::START);
+            auto use = Gtk::make_managed<Gtk::Label>(box::human_size(used) + " used of " + box::human_size(total));
+            use->set_xalign(0.0f);
+            use->add_css_class("dim-label");
+            text->append(*bar);
+            text->append(*use);
+        }
         hb->append(*icon);
         hb->append(*text);
         auto st = Gtk::make_managed<Gtk::Label>();
         if (!r.exists) { st->set_text("✗ missing"); st->add_css_class("warning"); }
         else if (!r.problem.empty()) { st->set_text("✗ problem"); st->add_css_class("error"); st->set_tooltip_text(r.problem); }
-        else if (open) { st->set_markup(widgets::ok_mark() + Glib::Markup::escape_text("open at " + tilde(r.st.mount))); }
+        else if (open) { st->set_text("open at " + tilde(r.st.mount)); }
         else if (r.st.unlocked) { st->set_text("unlocked, not mounted"); st->add_css_class("warning"); }
         else if (r.st.attached) { st->set_text("attached, locked"); st->add_css_class("warning"); }
         else { st->set_text("locked"); st->add_css_class("dim-label"); }
         st->set_ellipsize(Pango::EllipsizeMode::START);
         st->set_max_width_chars(40);
+        if (auto* d = widgets::make_dot(!r.exists || !r.problem.empty() ? widgets::Dot::Warn
+                                        : open ? widgets::Dot::On : widgets::Dot::Off)) {
+            hb->append(*d);
+        }
         hb->append(*st);
         // s011: the star -- the default container, the one the GNOME tile's
         // switch opens. One at most; a step (Ctrl+Z), like Remove.
@@ -731,6 +751,31 @@ void ContainersPage::repaint() {
     m_empty.set_visible(m_rows.empty());
     m_painting = false;
     update_buttons();
+    if (m_host.changed) m_host.changed();
+}
+
+std::vector<ContainersPage::Brief> ContainersPage::brief() const {
+    std::vector<Brief> out;
+    for (const auto& r : m_rows)
+        out.push_back({r.id, fs::path(r.id).stem().string(), !r.st.mount.empty(), m_boxes.default_id() == r.id, r.exists});
+    return out;
+}
+
+void ContainersPage::select(const std::string& id) {
+    for (const auto& r : m_rows)
+        if (r.id == id && !busy()) { m_sel = id; repaint(); return; }
+}
+
+std::string ContainersPage::summary() const {
+    if (m_rows.empty()) return "No containers yet";
+    std::string s;
+    std::size_t shown = 0;
+    for (const auto& r : m_rows) {
+        if (shown == 3) { s += " · …"; break; }
+        s += (s.empty() ? "" : " · ") + fs::path(r.id).stem().string() + (!r.st.mount.empty() ? " open" : " locked");
+        ++shown;
+    }
+    return s;
 }
 
 void ContainersPage::update_buttons() {
@@ -743,7 +788,9 @@ void ContainersPage::update_buttons() {
     m_add.set_sensitive(!busy());
     m_reload.set_sensitive(!busy());
     m_list.set_sensitive(!busy());
-    m_open.set_label(open ? "Show in Files" : "Open");
+    m_open.set_label(open ? "Show" : "Open");
+    m_open.set_icon_name(open ? "folder-open-symbolic" : "changes-allow-symbolic");
+    m_open.set_tooltip_text(open ? "Show in Files" : "Open with your YubiKey (PIN, touch)");
     m_open.set_sensitive(idle && r && r->exists && r->container);
     m_lock.set_sensitive(idle && attached);
     m_grow.set_sensitive(idle && r && r->container && !attached);
@@ -752,4 +799,43 @@ void ContainersPage::update_buttons() {
     if (!busy()) m_cancel.set_sensitive(true);
 }
 
+
+InfoView ContainersPage::info() const {
+    InfoView v;
+    v.empty = m_rows.empty() ? "No containers yet -- New makes one." : "Pick a container.";
+    const Row* r = nullptr;
+    for (const auto& x : m_rows)
+        if (x.id == m_sel) r = &x;
+    if (!r) return v;
+    const bool open = !r->st.mount.empty();
+    const bool def = m_boxes.default_id() == r->id;
+    v.icon = open ? "drive-harddisk-symbolic" : "changes-prevent-symbolic";
+    v.title = fs::path(r->id).stem().string();
+    v.subtitle = std::string("Encrypted container") + (def ? " · the default" : "");
+    v.rows.push_back({"File", tilde(r->id)});
+    if (r->exists) v.rows.push_back({"Size", box::human_size(r->size)});
+    std::string state = !r->exists ? "missing -- the file is not there"
+                      : !r->problem.empty() ? "problem: " + r->problem
+                      : open ? "open at " + tilde(r->st.mount)
+                      : r->st.unlocked ? "unlocked, not mounted"
+                      : r->st.attached ? "attached, locked" : "locked";
+    v.rows.push_back({"State", state});
+    if (r->exists) {
+        std::error_code ec;
+        const auto t = fs::last_write_time(r->id, ec);
+        if (!ec) {
+            const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(t);
+            const std::time_t tt = std::chrono::system_clock::to_time_t(sys);
+            char buf[32];
+            std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", std::localtime(&tt));
+            v.rows.push_back({"Changed", buf});
+        }
+    }
+    v.rows.push_back({"Format", "LUKS2, AES-256 (aes-xts, 512-bit key), ext4"});
+    v.rows.push_back({"Opens with", "either YubiKey, or the paper code (also without Samson)"});
+    if (def) v.rows.push_back({"GNOME tile", "its switch opens this one"});
+    v.note = open ? "Everything written into it is encrypted as it is written. Lock when done -- it locks itself when the screen locks or Samson quits."
+                  : "Open asks for the YubiKey's PIN and a touch.";
+    return v;
+}
 }  // namespace samson

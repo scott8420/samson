@@ -71,14 +71,15 @@ SAMSON_CATALOG_DIR=$W/elsewhere $B/samson-cli seal $W/docs/older 2>/dev/null; ec
 SAMSON_CATALOG_DIR=$W/elsewhere $B/samson-cli seal $W/docs/older/old.txt >/dev/null 2>&1
 chk "setup: two seals recorded (inbox)" bash -c "test \$(ls $W/catalog/inbox/*.entry.smsn | wc -l) -eq 2"
 
+HX_CHECK=620; HX_DEEP=700     # Health's Check All / Deep Check in the title bar (s013)
 echo "-- the window: Catalog page, locked --"
 ($B/samson >>$W/app.log 2>&1 &); sleep 3
 shot 00-window
-click 48 263 1.5; shot 01-locked
+xdotool key ctrl+6; sleep 1.5; shot 01-locked     # Catalog (s013: Ctrl+6)
 chk "locked: no lease yet" bash -c "! secret-tool search --all xdg:schema io.github.example.Samson.CatalogLease 2>/dev/null | grep -q 'Samson catalog'"
 
 echo "-- Unlock… (PIN) --"
-click 797 79 2; shot 02-pin
+click 932 89 2; shot 02-pin                       # Unlock…
 xdotool type --delay 20 123456; xdotool key Return; sleep 4; shot 03-unlocked
 chk "the lease is in GNOME Keyring" lease
 chk "the inbox was taken in" bash -c "test \$(ls $W/catalog/inbox/*.entry.smsn 2>/dev/null | wc -l) -eq 0 && test -f $W/catalog/catalog.db.smsn"
@@ -87,7 +88,8 @@ chk "logged: unlocked, 2 items, counts only" bash -c "grep -q 'catalog: unlocked
 echo "-- search, pick, Open --"
 click 420 121 0.5; xdotool type --delay 30 "return"; sleep 1.5; shot 04-search
 click 330 195 1; shot 05-picked
-click 808 645 3; shot 06-opened
+xdotool key ctrl+shift+i; sleep 0.8; shot 05b-info; xdotool key ctrl+shift+i; sleep 0.5   # s013 CP2: the info panel (eyes)
+click 705 30 3; shot 06-opened                     # Open (title bar)
 F="$W/run/samson/open/Taxes/2025/Return_Final.pdf"
 chk "Open: ONE file out of the sealed folder, into the RAM folder" test -f "$F"
 chk "...the same bytes" cmp -s "$F" $W/return.orig
@@ -97,18 +99,18 @@ chk "no PIN asked twice (the key was held from Unlock)" bash -c "test \$(grep -c
 echo "-- a plain sealed file --"
 click 420 121 0.3; xdotool key ctrl+a; xdotool type --delay 30 "letter"; sleep 1.5
 click 330 195 1; shot 07-letter
-click 808 645 3; shot 08-letter-opened
+click 705 30 3; shot 08-letter-opened
 chk "Open a sealed file: into the RAM folder, same bytes" cmp -s $W/run/samson/open/letter.txt $W/docs/letter.txt
 
 echo "-- Lock --"
-click 810 79 1.5; shot 09-locked
+click 945 85 1.5; shot 09-locked                   # Lock (the lease row)
 chk "Lock ended the lease (GNOME Keyring empty)" bash -c "! secret-tool search --all xdg:schema io.github.example.Samson.CatalogLease 2>/dev/null | grep -q 'Samson catalog'"
 chk "logged: locked" logged "catalog: locked (lease ended)"
 
 echo "-- a lease from a terminal: the page opens with no PIN --"
 echo 123456 | $B/samson-cli --module $mod catalog unlock --for day >/dev/null 2>&1
 chk "(setup) the CLI unlocked for a day" lease
-click 48 225 1; click 48 263 2; shot 10-lease-from-cli
+xdotool key ctrl+5; sleep 1; xdotool key ctrl+6; sleep 2; shot 10-lease-from-cli
 chk "the page opened under the lease (no PIN asked)" logged "catalog: opened under the lease (no PIN) -- 2 items"
 
 echo "-- the lease ended elsewhere: the page notices --"
@@ -119,9 +121,20 @@ chk "within 10 s the page closed the catalog" logged "catalog: the lease ended e
 echo "-- new seals show up when the page is looked at --"
 echo 123456 | $B/samson-cli --module $mod catalog unlock --for day >/dev/null 2>&1
 echo "new" > $W/docs/fresh.txt; $B/samson-cli seal $W/docs/fresh.txt >/dev/null 2>&1
-click 48 225 1; click 48 263 2
+xdotool key ctrl+5; sleep 1; xdotool key ctrl+6; sleep 2
 click 420 121 0.3; xdotool key ctrl+a; xdotool type --delay 30 "fresh"; sleep 1.5; shot 12-fresh
 chk "the new seal was taken in (3 items)" logged "catalog: opened under the lease (no PIN) -- 3 items"
+
+echo "-- s013 Health (Ctrl+7): Check All (no key), Select All + Deep Check --"
+xdotool key ctrl+7; sleep 1.5; shot 13-health
+chk "Health lists the catalog's items" bash -c "grep -q 'page: health' $W/app.log"
+click $HX_CHECK 30 4; shot 14-checked
+chk "Check All: every item quick-checked, all fine" logged "health: quick done -- 3 ok, 0 problem"
+click 120 30 1                                     # Select All
+click $HX_DEEP 30 1.5; shot 15-deep-pin
+xdotool type --delay 20 123456; xdotool key Return; sleep 5; shot 16-deep-done
+chk "Deep Check of all three: read through, all fine" logged "health: deep done -- 3 ok, 0 problem"
+xdotool key ctrl+shift+i; sleep 0.8; click 400 205 1; click 400 205 1; shot 17-health-info; xdotool key ctrl+shift+i; sleep 0.5
 
 chk "app log: no file name from the catalog anywhere" bash -c "! grep -q 'Return_Final\|letter\|fresh\|Taxes' $W/app.log"
 pkill -x samson; sleep 1

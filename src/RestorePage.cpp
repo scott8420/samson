@@ -71,24 +71,23 @@ void RestorePage::build() {
     m_intro.set_markup("<b>Archives</b>  <span alpha='60%'>in your profiles' outboxes, and folders you add</span>");
     m_intro.set_xalign(0.0f);
     m_intro.set_hexpand(true);
-    m_add.set_label("Add Archive Folder…");
-    m_add.set_tooltip_text("An archive folder somewhere else -- downloaded from Degoo, or on the external drive -- or a folder holding several");
+    m_add.set_tool("folder-new-symbolic", "Add", "Add Archive Folder… -- an archive folder somewhere else -- downloaded from Degoo, or on the external drive -- or a folder holding several");
     m_add.signal_clicked().connect([this] { on_add_folder(); });
-    m_reload.set_icon_name("view-refresh-symbolic");
-    m_reload.set_tooltip_text("Look again");
+    m_reload.set_tool("view-refresh-symbolic", "Refresh", "Look again");
     m_reload.signal_clicked().connect([this] { reload(); });
     top->append(m_intro);
-    top->append(m_add);
-    top->append(m_reload);
     append(*top);
+    m_tools_start.append(m_add);
+    m_tools_start.append(m_reload);
 
     m_list.set_selection_mode(Gtk::SelectionMode::SINGLE);
-    m_list.add_css_class("boxed-list");
+    m_list.add_css_class("cards");
     m_list.signal_selected_rows_changed().connect([this] {
         if (m_painting) return;
         auto* row = m_list.get_selected_row();
         m_sel = row ? std::string(row->get_name()) : std::string();
         update_buttons();
+        if (m_host.changed) m_host.changed();
     });
     m_list.signal_row_activated().connect([this](Gtk::ListBoxRow*) { on_browse(); });
     m_scroll.set_child(m_list);
@@ -129,24 +128,19 @@ void RestorePage::build() {
     m_progress.set_visible(false);
     append(m_progress);
 
-    auto bar = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-    m_verify.set_label("Verify");
+    m_verify.set_tool("emblem-ok-symbolic", "Verify", "Verify -- every part's size and checksum; no key needed");
     m_verify.signal_clicked().connect([this] { on_verify(); });
-    m_deep.set_label("Deep Verify");
+    m_deep.set_tool("security-high-symbolic", "Deep Verify", "Deep Verify -- open the seal and read every file (YubiKey or paper)");
     m_deep.signal_clicked().connect([this] { on_deep(); });
-    auto spacer = Gtk::make_managed<Gtk::Box>();
-    spacer->set_hexpand(true);
-    m_cancel.set_label("Cancel");
+    m_cancel.set_tool("process-stop-symbolic", "Cancel");
     m_cancel.signal_clicked().connect([this] { on_cancel(); });
-    m_browse.set_label("Browse & Restore…");
+    m_browse.set_tool("document-open-symbolic", "Restore", "Browse & Restore… -- the listing; restore all or some");
     m_browse.add_css_class("suggested-action");
     m_browse.signal_clicked().connect([this] { on_browse(); });
-    bar->append(m_verify);
-    bar->append(m_deep);
-    bar->append(*spacer);
-    bar->append(m_cancel);
-    bar->append(m_browse);
-    append(*bar);
+    m_tools_end.append(m_verify);
+    m_tools_end.append(m_deep);
+    m_tools_end.append(m_cancel);
+    m_tools_end.append(m_browse);
 
     reload();
 }
@@ -450,10 +444,11 @@ void RestorePage::repaint() {
     for (const auto& s : m_sets) {
         auto row = Gtk::make_managed<Gtk::ListBoxRow>();
         row->set_name(s.dir.string());
-        auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
-        box->set_margin(8);
-        auto icon = Gtk::make_managed<Gtk::Image>();
-        icon->set_from_icon_name("package-x-generic-symbolic");
+        auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
+        box->set_margin(10);
+        auto it0 = m_result.find(s.dir.string());
+        const bool ok = it0 != m_result.end() && it0->second.second == "success";
+        auto* icon = widgets::make_tile("package-x-generic-symbolic", s.problem.empty());
         auto text = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
         text->set_hexpand(true);
         auto name = Gtk::make_managed<Gtk::Label>();
@@ -474,8 +469,9 @@ void RestorePage::repaint() {
         auto it = m_result.find(s.dir.string());
         if (it != m_result.end()) {
             auto r = Gtk::make_managed<Gtk::Label>();
-            if (it->second.second == "success") r->set_markup(widgets::ok_mark() + it->second.first);
+            if (it->second.second == "success") r->set_text(it->second.first);
             else { r->set_text(it->second.first); r->add_css_class(it->second.second.c_str()); }
+            if (auto* d = widgets::make_dot(ok ? widgets::Dot::On : widgets::Dot::Warn)) box->append(*d);
             box->append(*r);
         }
         row->set_child(*box);
@@ -486,6 +482,7 @@ void RestorePage::repaint() {
     m_empty.set_visible(m_sets.empty());
     m_painting = false;
     update_buttons();
+    if (m_host.changed) m_host.changed();
 }
 
 void RestorePage::update_buttons() {
@@ -502,4 +499,30 @@ void RestorePage::update_buttons() {
     if (!busy()) m_cancel.set_sensitive(true);
 }
 
+std::string RestorePage::summary() const {
+    if (m_sets.empty()) return "No archives found";
+    return std::to_string(m_sets.size()) + (m_sets.size() == 1 ? " archive" : " archives");
+}
+
+
+InfoView RestorePage::info() const {
+    InfoView v;
+    v.empty = m_sets.empty() ? "No archives found." : "Pick an archive.";
+    const archive::SetInfo* s = nullptr;
+    for (const auto& x : m_sets)
+        if (x.dir.string() == m_sel) s = &x;
+    if (!s) return v;
+    v.icon = "package-x-generic-symbolic";
+    v.title = s->name;
+    v.subtitle = "Sealed archive";
+    v.rows.push_back({"Where", tilde(s->dir)});
+    if (!s->created.empty()) v.rows.push_back({"Made", s->created});
+    v.rows.push_back({"Size", human(s->total_size)});
+    v.rows.push_back({"Parts", std::to_string(s->parts)});
+    auto it = m_result.find(s->dir.string());
+    v.rows.push_back({"Checked", it != m_result.end() ? it->second.first : "not this session"});
+    if (!s->problem.empty()) v.rows.push_back({"Problem", s->problem});
+    v.note = "Verify needs no key. Deep Verify and Restore need a YubiKey or the paper code.";
+    return v;
+}
 }  // namespace samson

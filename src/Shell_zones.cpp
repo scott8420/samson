@@ -2,6 +2,7 @@
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
+#include "HealthPage.hpp"
 #include "ContainersPage.hpp"
 #include "Log.hpp"
 
@@ -12,35 +13,120 @@
 
 namespace samson {
 
-void Shell::build_shell() {  // zone: window, header, sidebar + stack
+void Shell::build_shell() {  // zone: window, header, panels, sidebar + stack
     set_title("Samson");
-    set_default_size(860, 680);
+    m_prefs = load_window_prefs();
+    set_default_size(m_prefs.width, m_prefs.height);
+    if (m_prefs.maximized) maximize();
 
+    // The title bar (s013, Finder): About, the sidebar toggle, the page's
+    // tools; in the middle the page's name and one line; at the end its
+    // other tools, Lock (while unlocked), the info toggle, the menu.
     auto header = Gtk::make_managed<Gtk::HeaderBar>();
     m_logo_button.set_icon_name("samson-logo-symbolic");
     m_logo_button.set_has_frame(false);
     m_logo_button.set_tooltip_text("About Samson");
     m_logo_button.set_action_name("win.about");
     header->pack_start(m_logo_button);
+    m_side_toggle.set_icon_name("sidebar-show-symbolic");
+    m_side_toggle.set_tooltip_text("Show / hide the sidebar (Ctrl+Shift+B)");
+    m_side_toggle.add_css_class("flat");
+    m_side_toggle.set_name("shell.sidebar_toggle");
+    m_side_toggle.signal_toggled().connect([this] { if (!m_syncing) set_panel(true, m_side_toggle.get_active()); });
+    header->pack_start(m_side_toggle);
+    m_tools_start.set_transition_type(Gtk::StackTransitionType::CROSSFADE);
+    m_tools_start.set_transition_duration(160);
+    m_tools_start.set_hhomogeneous(false);     // as wide as THIS page's tools, not the widest page's
+    header->pack_start(m_tools_start);
+
+    auto title = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 0);
+    title->set_valign(Gtk::Align::CENTER);
+    m_title.add_css_class("title-main");
+    m_subtitle.add_css_class("title-sub");
+    m_subtitle.set_ellipsize(Pango::EllipsizeMode::END);
+    m_subtitle.set_max_width_chars(36);
+    title->append(m_title);
+    title->append(m_subtitle);
+    header->set_title_widget(*title);
 
     m_menu_button.set_icon_name("open-menu-symbolic");
     m_menu_button.set_menu_model(build_menu());
     header->pack_end(m_menu_button);
-
-    // Visible only while a key is unlocked: one click forgets it.
+    m_info_toggle.set_icon_name("dialog-information-symbolic");
+    m_info_toggle.set_tooltip_text("Show / hide the info panel (Ctrl+Shift+I)");
+    m_info_toggle.add_css_class("flat");
+    m_info_toggle.set_name("shell.info_toggle");
+    m_info_toggle.signal_toggled().connect([this] { if (!m_syncing) set_panel(false, m_info_toggle.get_active()); });
+    header->pack_end(m_info_toggle);
+    // Always there (s013: so the tools beside it never shift); live only
+    // while a key is unlocked -- one click forgets it.
     m_lock_button.set_icon_name("changes-prevent-symbolic");
     m_lock_button.set_action_name("win.lock");
-    m_lock_button.set_visible(false);
+    m_lock_button.add_css_class("flat");
     header->pack_end(m_lock_button);
+    m_tools_end.set_transition_type(Gtk::StackTransitionType::CROSSFADE);
+    m_tools_end.set_transition_duration(160);
+    m_tools_end.set_hhomogeneous(false);
+    header->pack_end(m_tools_end);
     set_titlebar(*header);
 
-    m_sidebar.set_stack(m_stack);
-    m_sidebar.set_size_request(140, -1);
+    // The body: [sidebar][handle][pages][handle][info]. Each panel slides;
+    // its handle sizes it, drags it shut, and -- with the panel hidden --
+    // stays at the window's edge to pull it out again (after Folio).
+    m_side_rev.set_transition_type(Gtk::RevealerTransitionType::SLIDE_RIGHT);
+    m_side_rev.set_transition_duration(200);
+    m_side_rev.set_child(m_side);
+    m_info_rev.set_transition_type(Gtk::RevealerTransitionType::SLIDE_LEFT);
+    m_info_rev.set_transition_duration(200);
+    m_info_rev.set_child(m_info);
+    m_lhandle = std::make_unique<PanelHandle>("shell.sidebar.handle", PanelHandle::Side::Left, m_side_rev, 170, 420);
+    m_rhandle = std::make_unique<PanelHandle>("shell.info.handle", PanelHandle::Side::Right, m_info_rev, 240, 560);
+    m_lhandle->set_width(m_prefs.sidebar_w);
+    m_rhandle->set_width(m_prefs.info_w);
+    m_lhandle->set_open(m_prefs.sidebar);
+    m_rhandle->set_open(m_prefs.info);
+    m_lhandle->changed = [this] { sync_panel_toggles(); };
+    m_rhandle->changed = [this] { sync_panel_toggles(); refresh_info(); };
+    sync_panel_toggles();
+    m_info.close = [this] { set_panel(false, false); };
+    m_info.set_title("Info");
+    m_info.clear("Pick something to see what Samson knows of it.");
+
+    m_side.set_folded(m_prefs.folded);
+    m_side.on_pick = [this](const std::string& page, const std::string& key) { on_side_pick(page, key); };
+
+    m_stack.set_transition_type(Gtk::StackTransitionType::CROSSFADE);
+    m_stack.set_transition_duration(160);
+    m_stack.set_hhomogeneous(false);   // each page as wide as IT needs, not the widest page
     m_stack.set_hexpand(true);
     m_stack.set_vexpand(true);
-    m_body.append(m_sidebar);
-    m_body.append(m_stack);
+    // The panels never take the page's spare width (a label inside asks to
+    // expand; that must not reach the Box).
+    m_side_rev.set_hexpand(false);
+    m_info_rev.set_hexpand(false);
+    m_body.append(m_side_rev);
+    m_body.append(*m_lhandle);
+    // A page narrower than its own minimum (both panels out on a small
+    // window) scrolls sideways; the window never grows past the screen.
+    m_pages.set_child(m_stack);
+    m_pages.set_policy(Gtk::PolicyType::AUTOMATIC, Gtk::PolicyType::NEVER);
+    m_pages.set_propagate_natural_width(true);
+    m_pages.set_hexpand(true);
+    m_pages.set_vexpand(true);
+    m_body.append(m_pages);
+    m_body.append(*m_rhandle);
+    m_body.append(m_info_rev);
     set_child(m_body);
+}
+
+void Shell::add_page(Gtk::Widget& page, const std::string& name, const std::string& title,
+                     Gtk::Widget& tools_start, Gtk::Widget& tools_end) {  // zone
+    m_stack.add(page, name, title);
+    tools_start.set_halign(Gtk::Align::START);
+    tools_end.set_halign(Gtk::Align::END);
+    m_tools_start.add(tools_start, name);
+    m_tools_end.add(tools_end, name);
+    m_page_titles[name] = title;
 }
 
 void Shell::build_files_page() {  // zone: the Files page
@@ -71,6 +157,7 @@ void Shell::build_files_page() {  // zone: the Files page
         if (m_painting) return;
         m_sel = selected_ids();
         update_actions();
+        refresh_info();
     });
     m_files_scroll.set_child(m_files_list);
     m_files_scroll.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
@@ -79,27 +166,28 @@ void Shell::build_files_page() {  // zone: the Files page
     m_files_page.append(m_drop_hint);
     m_files_page.append(m_files_scroll);
 
-    auto bar = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-    m_add_button.set_label("Add Files…");
+    // The tools live in the title bar (s013).
+    m_add_button.set_tool("list-add-symbolic", "Add", "Add Files… (Ctrl+O)");
     m_add_button.set_action_name("win.add-files");
-    m_remove_button.set_label("Remove");
+    m_remove_button.set_tool("list-remove-symbolic", "Remove", "Remove the picked files from the list (Delete)");
     m_remove_button.set_action_name("win.remove");
-    m_clear_button.set_label("Clear");
+    m_clear_button.set_tool("edit-clear-all-symbolic", "Clear", "Empty the list");
     m_clear_button.set_action_name("win.clear");
-    auto spacer = Gtk::make_managed<Gtk::Box>();
-    spacer->set_hexpand(true);
-    m_show_button.set_label("Show Opened Files");
+    m_show_button.set_tool("folder-open-symbolic", "Show", "Show Opened Files -- the RAM folder in Files (Ctrl+Shift+O)");
     m_show_button.set_action_name("win.show-opened");
-    m_cancel_button.set_label("Cancel");
+    m_cancel_button.set_tool("process-stop-symbolic", "Cancel", "Stop after the file being worked on");
     m_cancel_button.set_action_name("win.cancel");
+    m_go_button.set_tool("changes-prevent-symbolic", "Seal", "Seal / Open everything listed (Ctrl+Enter)");
     m_go_button.add_css_class("suggested-action");
     m_go_button.set_action_name("win.go");
-    for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&m_add_button, &m_remove_button, &m_clear_button, spacer,
-                                                              &m_show_button, &m_cancel_button, &m_go_button})
-        bar->append(*w);
-    m_files_page.append(*bar);
+    m_files_tools_s.append(m_add_button);
+    m_files_tools_s.append(m_remove_button);
+    m_files_tools_s.append(m_clear_button);
+    m_files_tools_e.append(m_show_button);
+    m_files_tools_e.append(m_cancel_button);
+    m_files_tools_e.append(m_go_button);
 
-    m_stack.add(m_files_page, "files", "Files");
+    add_page(m_files_page, "files", "Seal & Open", m_files_tools_s, m_files_tools_e);
 }
 
 void Shell::build_containers_page() {  // zone: Containers (M5)
@@ -107,16 +195,20 @@ void Shell::build_containers_page() {  // zone: Containers (M5)
     h.runner = &m_runner;
     h.wake = [this] { m_dispatch.emit(); };
     h.recipients = [this] { load_keys(); return m_ring.recipients(); };
-    h.other_busy = [this] { return m_runner.running() && !m_sink; };
+    // s013 (review): ANY run holds the one Runner -- another page's too (it
+    // used to be only a Files run, and a second task joined the first on
+    // the UI thread and took over its events).
+    h.other_busy = [this] { return m_runner.running(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_containers->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
     h.identity = [this] { return static_cast<const vault::Identity*>(m_identity.get()); };
     h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
     h.journal_changed = [this] { update_undo_ui(); update_actions(); };
+    h.changed = [this] { queue_sidebar(); };
     m_containers = std::make_unique<ContainersPage>(std::move(h));
     m_containers->build();
-    m_stack.add(*m_containers, "containers", "Containers");
+    add_page(*m_containers, "containers", "Containers", m_containers->tools_start(), m_containers->tools_end());
 }
 
 void Shell::build_archive_page() {  // zone: the Archive page
@@ -124,38 +216,49 @@ void Shell::build_archive_page() {  // zone: the Archive page
     h.runner = &m_runner;
     h.wake = [this] { m_dispatch.emit(); };
     h.recipients = [this] { load_keys(); return m_ring.recipients(); };
-    h.other_busy = [this] { return m_runner.running() && !m_sink; };
+    // s013 (review): ANY run holds the one Runner -- another page's too (it
+    // used to be only a Files run, and a second task joined the first on
+    // the UI thread and took over its events).
+    h.other_busy = [this] { return m_runner.running(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_archive->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
     h.journal_changed = [this] { update_undo_ui(); update_actions(); };
     h.archive_made = [this] { if (m_restore) m_restore->reload(); };
+    h.changed = [this] { queue_sidebar(); };
     m_archive = std::make_unique<ArchivePage>(std::move(h));
     m_archive->build();
-    m_stack.add(*m_archive, "archive", "Archive");
+    add_page(*m_archive, "archive", "Archive", m_archive->tools_start(), m_archive->tools_end());
 }
 
 void Shell::build_restore_page() {  // zone: Check & Restore
     RestorePage::Host h;
     h.runner = &m_runner;
     h.wake = [this] { m_dispatch.emit(); };
-    h.other_busy = [this] { return m_runner.running() && !m_sink; };
+    // s013 (review): ANY run holds the one Runner -- another page's too (it
+    // used to be only a Files run, and a second task joined the first on
+    // the UI thread and took over its events).
+    h.other_busy = [this] { return m_runner.running(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_restore->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
     h.identity = [this] { return static_cast<const vault::Identity*>(m_identity.get()); };
     h.outboxes = [this] { return m_archive ? m_archive->outboxes() : std::vector<std::filesystem::path>{}; };
     h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
+    h.changed = [this] { queue_sidebar(); };
     m_restore = std::make_unique<RestorePage>(std::move(h));
     m_restore->build();
-    m_stack.add(*m_restore, "restore", "Check & Restore");
+    add_page(*m_restore, "restore", "Check & Restore", m_restore->tools_start(), m_restore->tools_end());
 }
 
 void Shell::build_catalog_page() {  // zone: Catalog (M8, s012)
     CatalogPage::Host h;
     h.runner = &m_runner;
     h.wake = [this] { m_dispatch.emit(); };
-    h.other_busy = [this] { return m_runner.running() && !m_sink; };
+    // s013 (review): ANY run holds the one Runner -- another page's too (it
+    // used to be only a Files run, and a second task joined the first on
+    // the UI thread and took over its events).
+    h.other_busy = [this] { return m_runner.running(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_catalog->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
@@ -163,9 +266,31 @@ void Shell::build_catalog_page() {  // zone: Catalog (M8, s012)
     h.recipients = [this] { return m_ring.recipients(); };
     h.open_dir = [this] { return m_open_dir; };
     h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
+    h.changed = [this] { queue_sidebar(); };
     m_catalog = std::make_unique<CatalogPage>(std::move(h));
     m_catalog->build();
-    m_stack.add(*m_catalog, "catalog", "Catalog");
+    add_page(*m_catalog, "catalog", "Catalog", m_catalog->tools_start(), m_catalog->tools_end());
+}
+
+void Shell::build_health_page() {  // zone: Health (s013, M9 CP4)
+    HealthPage::Host h;
+    h.runner = &m_runner;
+    h.wake = [this] { m_dispatch.emit(); };
+    // s013 (review): ANY run holds the one Runner -- another page's too (it
+    // used to be only a Files run, and a second task joined the first on
+    // the UI thread and took over its events).
+    h.other_busy = [this] { return m_runner.running(); };
+    h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_health->on_event(e); }; update_actions(); };
+    h.task_ended = [this] { m_sink = nullptr; update_actions(); };
+    h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
+    h.identity = [this] { return static_cast<const vault::Identity*>(m_identity.get()); };
+    h.recipients = [this] { return m_ring.recipients(); };
+    h.catalog = [this] { return m_catalog ? m_catalog->catalog() : nullptr; };
+    h.show_catalog = [this] { on_side_pick("catalog", ""); };
+    h.changed = [this] { queue_sidebar(); };
+    m_health = std::make_unique<HealthPage>(std::move(h));
+    m_health->build();
+    add_page(*m_health, "health", "Health", m_health->tools_start(), m_health->tools_end());
 }
 
 void Shell::build_keys_page() {  // zone: the Keys page
@@ -175,46 +300,40 @@ void Shell::build_keys_page() {  // zone: the Keys page
     m_keys_page.append(m_keys_status);
 
     m_keys_list.set_selection_mode(Gtk::SelectionMode::NONE);
-    m_keys_list.add_css_class("boxed-list");
+    m_keys_list.add_css_class("cards");
     m_keys_page.append(m_keys_list);
 
     m_keys_unlocked.set_xalign(0.0f);
     m_keys_unlocked.add_css_class("dim-label");
     m_keys_page.append(m_keys_unlocked);
 
-    auto bar = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-    m_keys_refresh.set_label("Refresh");
+    m_keys_refresh.set_tool("view-refresh-symbolic", "Refresh", "Look again: the keyring, which YubiKeys are plugged in");
     m_keys_refresh.set_action_name("win.refresh-keys");
-    m_keys_test.set_label("Test Keys…");
+    m_keys_test.set_tool("emblem-ok-symbolic", "Test", "Test Keys… -- seal a test message to all three keys and open it with the one you unlock");
     m_keys_test.set_action_name("win.test-keys");
-    m_keys_test.set_tooltip_text("Seal a test message to all three keys and open it with the one you unlock");
-    m_keys_lock.set_label("Lock");
+    m_keys_test.add_css_class("suggested-action");
+    m_keys_lock.set_tool("changes-prevent-symbolic", "Lock", "Lock -- forget the unlocked key (Ctrl+L)");
     m_keys_lock.set_action_name("win.lock");
-    bar->append(m_keys_refresh);
-    bar->append(m_keys_test);
-    bar->append(m_keys_lock);
-    m_keys_page.append(*bar);
     m_keys_result.set_xalign(0.0f);
     m_keys_result.set_wrap(true);
     m_keys_result.set_visible(false);
     m_keys_page.append(m_keys_result);
 
     // Setting keys up, in the window (s008 -- was two terminal commands).
-    auto setup = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-    setup->set_margin_top(12);
-    m_keys_setup.set_label("Set Up a YubiKey…");
+    m_keys_setup.set_tool("list-add-symbolic", "Set Up", "Set Up a YubiKey… -- Samson walks you through it: PIN, PUK, the key made on the YubiKey, a check");
     m_keys_setup.set_action_name("win.setup-yubikey");
-    m_keys_setup.set_tooltip_text("Samson walks you through it: PIN, PUK, the key made on the YubiKey, a check");
-    m_keys_paper.set_label("Add Paper Key…");
+    m_keys_paper.set_tool("document-edit-symbolic", "Paper Key", "Add Paper Key…");
     m_keys_paper.set_action_name("win.add-paper");
-    m_keys_howto.set_label("How Keys Work");
+    m_keys_howto.set_tool("help-about-symbolic", "How Keys Work", "How Samson's keys work");
     m_keys_howto.set_action_name("win.keys-help");
-    setup->append(m_keys_setup);
-    setup->append(m_keys_paper);
-    setup->append(m_keys_howto);
-    m_keys_page.append(*setup);
+    m_keys_tools_s.append(m_keys_setup);
+    m_keys_tools_s.append(m_keys_paper);
+    m_keys_tools_s.append(m_keys_refresh);
+    m_keys_tools_e.append(m_keys_howto);
+    m_keys_tools_e.append(m_keys_lock);
+    m_keys_tools_e.append(m_keys_test);
 
-    m_stack.add(m_keys_page, "keys", "Keys");
+    add_page(m_keys_page, "keys", "Keys", m_keys_tools_s, m_keys_tools_e);
 }
 
 Glib::RefPtr<Gio::Menu> Shell::build_menu() {  // zone: hamburger model

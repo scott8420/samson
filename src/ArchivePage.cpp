@@ -264,18 +264,13 @@ void ArchivePage::build() {
     m_skipped.set_visible(false);
     append(m_skipped);
 
-    auto bar = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-    auto spacer = Gtk::make_managed<Gtk::Box>();
-    spacer->set_hexpand(true);
-    m_cancel.set_label("Cancel");
+    m_cancel.set_tool("process-stop-symbolic", "Cancel");
     m_cancel.signal_clicked().connect([this] { on_cancel(); });
-    m_create.set_label("Create Archive");
+    m_create.set_tool("package-x-generic-symbolic", "Create", "Create Archive -- tar, seal and split this profile's folders");
     m_create.add_css_class("suggested-action");
     m_create.signal_clicked().connect([this] { on_create(); });
-    bar->append(*spacer);
-    bar->append(m_cancel);
-    bar->append(m_create);
-    append(*bar);
+    m_tools_end.append(m_cancel);
+    m_tools_end.append(m_create);
 
     // Folders dropped from GNOME Files join the current profile.
     auto drop = Gtk::DropTarget::create(GDK_TYPE_FILE_LIST, Gdk::DragAction::COPY);
@@ -689,6 +684,22 @@ void ArchivePage::repaint() {
     }
     m_painting = false;
     update_buttons();
+    if (m_host.changed) m_host.changed();
+}
+
+void ArchivePage::select_profile(const std::string& name) {
+    if (m_busy || name == m_current || !m_profiles.get(name)) return;
+    m_progress.set_visible(false);
+    m_skipped.set_visible(false);
+    status("", "dim-label");
+    m_current = name;
+    repaint();
+}
+
+std::string ArchivePage::summary() const {
+    const auto ids = m_profiles.ids();
+    if (ids.empty()) return "No profile yet";
+    return m_current.empty() ? std::to_string(ids.size()) + " profiles" : "Profile: " + m_current;
 }
 
 void ArchivePage::update_buttons() {
@@ -706,9 +717,32 @@ void ArchivePage::update_buttons() {
     m_part_drop.set_sensitive(edit);
     auto pr = current();
     m_create.set_sensitive(!m_busy && !other && pr && !pr->sources.empty());
-    m_create.set_label(m_busy ? "Working…" : "Create Archive");
+    m_create.set_label(m_busy ? "Working…" : "Create");
     m_cancel.set_visible(m_busy);
     if (!m_busy) m_cancel.set_sensitive(true);
 }
 
+
+InfoView ArchivePage::info() const {
+    InfoView v;
+    v.empty = m_profiles.ids().empty() ? "No archive profile yet -- New… makes one." : "Pick a profile.";
+    const auto pr = current();
+    if (!pr) return v;
+    v.icon = "package-x-generic-symbolic";
+    v.title = pr->name;
+    v.subtitle = "Archive profile";
+    std::string folders;
+    for (const auto& s : pr->sources) folders += (folders.empty() ? "" : "\n") + tilde(s);
+    v.rows.push_back({"Folders", folders.empty() ? "none yet" : folders});
+    v.rows.push_back({"Leave out", std::to_string(pr->excludes.size()) + (pr->excludes.size() == 1 ? " pattern" : " patterns")});
+    v.rows.push_back({"Outbox", tilde(pr->outbox)});
+    v.rows.push_back({"Parts of", human(pr->part_size)});
+    std::size_t made = 0;
+    std::string last;
+    for (const auto& s : ar::list_sets(pr->outbox))
+        if (s.name.rfind(pr->name + "-", 0) == 0) { ++made; if (s.name > last) last = s.name; }
+    v.rows.push_back({"Made", made ? std::to_string(made) + " in the outbox, newest " + last : "none in the outbox yet"});
+    v.note = "Create tars these folders, seals the tar to both YubiKeys and the paper key, and splits it into parts for Degoo.";
+    return v;
+}
 }  // namespace samson
