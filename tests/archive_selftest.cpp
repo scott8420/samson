@@ -436,6 +436,26 @@ int main() {
         check("refusal: nothing left", !fs::exists(T / "bundle" / "docs.smsn") && !fs::exists(T / "bundle" / "docs.smsn.part"));
         expect_err("not a folder: refused", Errc::Io,
                    [&] { (void)ar::seal_folder(fo / "w2.pdf", T / "bundle" / "f.smsn", rs); });
+
+        // s012 (M8): the listing comes back, and ONE file comes out (catalog -> Open).
+        bool listed = false;
+        for (const auto& e : b.entries) listed = listed || (e.path == "Taxes 2025/receipts/r1.txt" && e.size == 50000);
+        check("s012: BundleResult carries the listing", b.entries.size() == 7 && listed, std::to_string(b.entries.size()));
+        const fs::path ro = T / "bundle" / "one";
+        fs::create_directories(ro);
+        const auto r1 = ar::restore_bundle_paths(out, {ka.get()}, ro, {"Taxes 2025/receipts/r1.txt"});
+        check("s012: one file out of a sealed folder", r1.complete && r1.files == 1 &&
+                  r1.dir == ro / "Taxes 2025" &&
+                  slurp(ro / "Taxes 2025" / "receipts" / "r1.txt") == std::string(50000, 'r') &&
+                  !fs::exists(ro / "Taxes 2025" / "w2.pdf"), r1.error);
+        expect_err("s012: again into the same place: refused", Errc::Io,
+                   [&] { (void)ar::restore_bundle_paths(out, {ka.get()}, ro, {"Taxes 2025/empty.txt"}); });
+        const fs::path ro2 = T / "bundle" / "two";
+        fs::create_directories(ro2);
+        auto stranger = v::SoftwareKey::generate();
+        const auto r2 = ar::restore_bundle_paths(out, {stranger.get()}, ro2, {"Taxes 2025/empty.txt"});
+        check("s012: a key that is not a recipient: fails, nothing complete", !r2.complete && !r2.error.empty() &&
+                  !fs::exists(ro2 / "Taxes 2025"), r2.error);
     }
 
     fs::remove_all(T);

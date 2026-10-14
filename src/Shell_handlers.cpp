@@ -7,6 +7,7 @@
 #include "AboutWindow.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
+#include "CatalogPage.hpp"
 #include "Log.hpp"
 #include "Registry.hpp"
 #include "ShortcutsDialog.hpp"
@@ -316,6 +317,7 @@ bool Shell::on_close_request_shell() {  // handler
     std::string what = "A seal or open is running. Stopping lets the current file finish; the rest are not started.";
     if (m_archive && m_archive->busy()) what = "An archive is being made. Stopping deletes the half-made folder.";
     if (m_restore && m_restore->busy()) what = "A check or restore is running. A restore stopped now keeps what it had as .INCOMPLETE.";
+    if (m_catalog && m_catalog->busy()) what = "The catalog is unlocking or opening a file. Stopping leaves nothing half-made.";
     if (m_containers && m_containers->busy()) what = "A container is being made, opened, locked or grown. Stopping removes a half-made one; the others finish their step first.";
     auto dlg = Gtk::AlertDialog::create("Something is still running");
     dlg->set_detail(what);
@@ -329,6 +331,7 @@ bool Shell::on_close_request_shell() {  // handler
         m_quitting = true;
         if (m_archive) m_archive->stop_run();
         if (m_restore) m_restore->stop_run();
+        if (m_catalog) m_catalog->stop_run();
         if (m_containers) m_containers->stop_run();
         m_runner.cancel();
         banner("Stopping… Samson closes when the current step ends.", "warning");

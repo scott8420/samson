@@ -42,7 +42,7 @@ add_library(samson_core STATIC
 target_include_directories(samson_core PUBLIC include)
 # s005: the Runner seals / opens, so the core sits on the vault (still GTK-free;
 # CMake resolves samson_archive though it is defined further down).
-target_link_libraries(samson_core PUBLIC samson_archive samson_container Threads::Threads)
+target_link_libraries(samson_core PUBLIC samson_archive samson_container samson_catalog Threads::Threads)
 # Vendored nlohmann/json (header-only, MIT), PRIVATE -- an implementation detail
 # of the pump, no consumer inherits the include (CANON: surprise-free build).
 target_include_directories(samson_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
@@ -129,18 +129,38 @@ target_include_directories(samson_container_selftest PRIVATE ${CRYPTSETUP_INCLUD
 # is the systemd --user service; gio only for the desktop notification.
 add_library(samson_hot STATIC src/hot/Hot.cpp)
 target_include_directories(samson_hot PUBLIC include)
-target_link_libraries(samson_hot PUBLIC samson_archive)
+target_link_libraries(samson_hot PUBLIC samson_archive samson_catalog)
 target_compile_options(samson_hot PRIVATE -Wall -Wextra)
+
+# ── samson_catalog (M8, s012) -- what was sealed, where, and what is inside ────
+# GTK-free. SQLite only in RAM (sqlite3_deserialize / serialize), sealed to
+# disk by samson_vault; the lease key in GNOME Keyring through libsecret.
+# Fedora: sqlite-devel libsecret-devel. docs/FORMAT.md "Catalog".
+pkg_check_modules(SQLITE REQUIRED sqlite3>=3.36)
+pkg_check_modules(LIBSECRET REQUIRED libsecret-1)
+add_library(samson_catalog STATIC
+    src/catalog/Catalog.cpp
+    src/catalog/Lease.cpp
+    src/catalog/Record.cpp
+)
+target_include_directories(samson_catalog PUBLIC include)
+target_include_directories(samson_catalog PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+    ${SQLITE_INCLUDE_DIRS} ${LIBSECRET_INCLUDE_DIRS})
+target_link_libraries(samson_catalog PUBLIC samson_archive ${SQLITE_LINK_LIBRARIES} ${LIBSECRET_LINK_LIBRARIES})
+target_compile_options(samson_catalog PRIVATE -Wall -Wextra)
+
+add_executable(samson_catalog_selftest tests/catalog_selftest.cpp)
+target_link_libraries(samson_catalog_selftest PRIVATE samson_catalog)
 
 # s011 (M7): daemon/Bus.cpp -- the GNOME tile's D-Bus face (status, Lock).
 add_executable(samsond daemon/samsond.cpp daemon/Bus.cpp)
 target_include_directories(samsond PRIVATE ${GIO_INCLUDE_DIRS})
-target_link_libraries(samsond PRIVATE samson_hot samson_container ${GIO_LINK_LIBRARIES})
+target_link_libraries(samsond PRIVATE samson_hot samson_container samson_catalog ${GIO_LINK_LIBRARIES})
 target_compile_options(samsond PRIVATE -Wall -Wextra)
 
 # samson-cli -- every feature without the GUI; the recovery path of last resort.
 add_executable(samson-cli cli/main.cpp)
-target_link_libraries(samson-cli PRIVATE samson_archive samson_container samson_hot)
+target_link_libraries(samson-cli PRIVATE samson_archive samson_container samson_hot samson_catalog)
 target_compile_options(samson-cli PRIVATE -Wall -Wextra)
 
 # One-shot vector writer (refuses if vectors exist). Not part of the app.
@@ -189,6 +209,7 @@ add_executable(samson
     src/widgets_status.cpp
     # s006: Check & Restore -- the finished archives, and the listing window.
     src/RestorePage.cpp
+    src/CatalogPage.cpp
     # s007: Containers (M5) -- LUKS2 disks in a file, opened with the YubiKey.
     src/ContainersPage.cpp
     src/BrowseWindow.cpp

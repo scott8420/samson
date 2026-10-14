@@ -1,5 +1,6 @@
 #include "Bus.hpp"
 
+#include "catalog/Catalog.hpp"
 #include "container/Container.hpp"
 
 #include <gio/gio.h>
@@ -212,7 +213,11 @@ struct Bus::Impl {
                 body += (body.empty() ? "" : "\n") + line;
             }
             refresh_boxes();
-            log("lock all (tile): " + std::to_string(locked) + " locked, " + std::to_string(bad) + " would not");
+            // s012 (M8): Lock All also ends the catalog lease (ARC: "dropped at
+            // timeout and Lock All"). Screen lock does not.
+            const bool lease = samson::catalog::lease::end();
+            log("lock all (tile): " + std::to_string(locked) + " locked, " + std::to_string(bad) + " would not" +
+                (lease ? "; catalog lease ended" : ""));
             if (bad) notify(bad == 1 ? "1 container is still open" : std::to_string(bad) + " containers are still open", body);
             g_dbus_method_invocation_return_value(inv, g_variant_new("(as)", &failed));
         } else {

@@ -180,15 +180,19 @@ struct Daemon {
         blocked = false;
 
         std::vector<fs::path> done, bad;
-        std::size_t nfiles = 0, nfolders = 0;
-        std::string why;
+        std::size_t nfiles = 0, nfolders = 0, uncataloged = 0;
+        std::string why, catalog_why;
         publish(true);
         for (const auto& f : ready) {
             if (g_stop) break;
             std::error_code ec;
             const bool folder = fs::is_directory(fs::symlink_status(f, ec));
             const auto r = hot::process(f, paths, rs);
-            if (r.ok) { done.push_back(r.out); (folder ? nfolders : nfiles)++; }
+            if (r.ok) {
+                done.push_back(r.out);
+                (folder ? nfolders : nfiles)++;
+                if (!r.catalog.empty()) { ++uncataloged; if (catalog_why.empty()) catalog_why = r.catalog; }
+            }
             else {
                 bad.push_back(f);
                 watcher.failed(f);
@@ -200,6 +204,9 @@ struct Daemon {
                    "In Samson/sealed:\n" + names(done, paths.sealed) +
                    "\nOriginals moved to Samson/seal-done.");
             log("sealed and proved " + hot::items_word(nfiles, nfolders));
+            // The catalog's own messages name no sealed file (only its inbox).
+            if (uncataloged) log("catalog: " + std::to_string(uncataloged) + " entr" + (uncataloged == 1 ? "y" : "ies") +
+                                 " not written -- " + catalog_why);
             char hm[8] = "";
             const std::time_t now = std::time(nullptr);
             std::strftime(hm, sizeof hm, "%H:%M", std::localtime(&now));

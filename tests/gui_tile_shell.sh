@@ -12,6 +12,7 @@ outdir="${1:-$(mktemp -d)}"; mkdir -p "$outdir"
 command -v gnome-shell >/dev/null || { echo "SKIP: no gnome-shell"; exit 0; }
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T" XDG_DATA_HOME="$T/share" XDG_CONFIG_HOME="$T/config" XDG_CACHE_HOME="$T/cache" XDG_RUNTIME_DIR="$T/run"
+export SAMSON_CATALOG_DIR="$T/catalog"   # s012: a test never writes the real catalog
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 uuid=samson@scott8420.github.io
 ext="$XDG_DATA_HOME/gnome-shell/extensions"

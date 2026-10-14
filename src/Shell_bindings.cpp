@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "CatalogPage.hpp"
 #include "ContainersPage.hpp"
 #include "Log.hpp"
 
@@ -54,12 +55,15 @@ void Shell::bind_actions() {  // bindings
         if (m_stack.get_visible_child() == &m_keys_page && !m_runner.running()) on_refresh_keys();
         // Containers too: one locked or opened from a terminal shows as it is.
         if (on_containers_page() && !m_runner.running()) m_containers->reload();
+        // s012: the catalog -- a lease held, new seals taken in.
+        if (m_catalog && m_stack.get_visible_child() == m_catalog.get() && !m_runner.running()) m_catalog->shown();
     });
     // Back to the window from elsewhere (a terminal, GNOME bringing the
     // running copy forward): the same.
     property_is_active().signal_changed().connect([this] {
         if (is_active() && m_stack.get_visible_child() == &m_keys_page && !m_runner.running()) on_refresh_keys();
         if (is_active() && on_containers_page() && !m_runner.running()) m_containers->reload();
+        if (is_active() && m_catalog && m_stack.get_visible_child() == m_catalog.get() && !m_runner.running()) m_catalog->shown();
     });
 
     // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y from anywhere but a text box, and

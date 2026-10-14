@@ -25,7 +25,8 @@ void check_policy(const std::vector<Recipient>& rs, const Policy& p) {
     for (const auto& r : rs) {
         if (!seen.insert(r.key.sec1()).second)
             throw Error(Errc::Policy, "the same key is listed twice");
-        (r.kind == KeyKind::Piv ? piv : rec)++;
+        if (r.kind == KeyKind::Piv) ++piv;
+        else if (r.kind == KeyKind::Recovery) ++rec;
     }
     if (piv < p.min_piv || rec < p.min_recovery)
         throw Error(Errc::Policy,
@@ -112,7 +113,7 @@ Head read_head(std::istream& in, bool want_tail) {
 
 Secret find_file_key(const Head& h, const std::vector<const Identity*>& ids) {
     for (const auto& s : h.stanzas) {
-        if (s.type != "piv-p256" && s.type != "recovery-p256") continue;   // future types
+        if (!format::known_stanza(s.type)) continue;   // future types
         for (const Identity* id : ids) {
             if (!id || id->public_key().fingerprint() != s.fp) continue;
             PublicKey epk = PublicKey::from_sec1(s.epk);
@@ -321,30 +322,41 @@ void via_part(const fs::path& in, const fs::path& out, Fn&& fn) {
 }
 }  // namespace
 
-void seal_file(const fs::path& in, const fs::path& out,
-               const std::vector<Recipient>& rs, const Policy& p) {
+namespace {
+// One pass: plaintext into the sealer and the hash.
+SealInfo seal_hashing(std::istream& i, std::ostream& o, const std::vector<Recipient>& rs,
+                      const Policy& p, Secret* keep) {
+    SealWriter w(o, rs, p, keep);
+    crypto::Sha256 h;
+    Secret buf(kChunk);
+    for (;;) {
+        const std::size_t n = read_full(i, buf.data(), kChunk);
+        if (n) { w.write(buf.data(), n); h.update(buf.data(), n); }
+        if (n < kChunk) break;
+    }
+    w.finish();
+    return {w.plaintext_bytes(), h.final()};
+}
+}  // namespace
+
+SealInfo seal_file(const fs::path& in, const fs::path& out,
+                   const std::vector<Recipient>& rs, const Policy& p) {
     check_policy(rs, p);   // before touching the disk
-    via_part(in, out, [&](std::istream& i, std::ostream& o) { seal_stream(i, o, rs, p); });
+    SealInfo info;
+    via_part(in, out, [&](std::istream& i, std::ostream& o) { info = seal_hashing(i, o, rs, p, nullptr); });
+    return info;
 }
 
 void open_file(const fs::path& in, const fs::path& out, const std::vector<const Identity*>& ids) {
     via_part(in, out, [&](std::istream& i, std::ostream& o) { open_stream(i, o, ids); });
 }
 
-void seal_file_proved(const fs::path& in, const fs::path& out,
-                      const std::vector<Recipient>& rs, const Policy& p) {
+SealInfo seal_file_proved(const fs::path& in, const fs::path& out,
+                          const std::vector<Recipient>& rs, const Policy& p) {
     check_policy(rs, p);
     Secret fk;
-    via_part(in, out, [&](std::istream& i, std::ostream& o) {
-        SealWriter w(o, rs, p, &fk);
-        Secret buf(kChunk);
-        for (;;) {
-            const std::size_t n = read_full(i, buf.data(), kChunk);
-            if (n) w.write(buf.data(), n);
-            if (n < kChunk) break;
-        }
-        w.finish();
-    });
+    SealInfo info;
+    via_part(in, out, [&](std::istream& i, std::ostream& o) { info = seal_hashing(i, o, rs, p, &fk); });
     std::error_code ec;
     try {
         // Every recipient named in the header, nothing extra.
@@ -374,6 +386,7 @@ void seal_file_proved(const fs::path& in, const fs::path& out,
         if (e.code() == Errc::Corrupt || e.code() == Errc::Io) throw;
         throw Error(Errc::Corrupt, std::string("proof: ") + e.what());
     }
+    return info;
 }
 
 }  // namespace samson::vault

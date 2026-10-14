@@ -7,6 +7,7 @@
 #include "AboutWindow.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
+#include "CatalogPage.hpp"
 #include "SecretDialog.hpp"
 #include "ShortcutsDialog.hpp"
 #include "Log.hpp"
@@ -58,6 +59,7 @@ Shell::~Shell() {
     }
     if (m_archive) m_archive->stop_run();   // a create in progress stops and deletes its half-made folder
     if (m_restore) m_restore->stop_run();   // a restore keeps what it had as .INCOMPLETE
+    if (m_catalog) m_catalog->stop_run();
     if (m_containers) m_containers->stop_run();   // a container being made is removed
     m_runner.cancel();
     m_runner.join();   // the worker may hold m_identity: stop it first
@@ -70,6 +72,7 @@ void Shell::build_ui() {
     build_archive_page(); // zone
     build_restore_page(); // zone
     build_keys_page();   // zone
+    build_catalog_page(); // zone (M8: last, after Keys, for now -- M9 folds the sidebar into a tree)
     bind_actions();      // bindings
     watch_screen_lock(); // bindings
     load_keys();         // helper

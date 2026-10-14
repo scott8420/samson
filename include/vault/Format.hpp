@@ -35,4 +35,9 @@ std::string header_json(const std::vector<Stanza>& stanzas);
 // can skip them; known types are length-checked.
 std::vector<Stanza> parse_header(const std::string& line);
 
+// The P-256 stanza types this build reads (all the same math, FORMAT.md).
+inline bool known_stanza(const std::string& t) {
+    return t == "piv-p256" || t == "recovery-p256" || t == "catalog-p256";
+}
+
 }  // namespace samson::vault::format

@@ -58,6 +58,7 @@ struct Result {
     fs::path kept;       // where the original went
     bool ok = false;
     std::string why;     // when !ok, plain words (no secrets, no contents)
+    std::string catalog; // s012: when the catalog entry was NOT written, why (the seal still stands)
 };
 
 // Seal one file or folder (from seal/, or from anywhere for right-click):
@@ -65,7 +66,10 @@ struct Result {
 // then move the original to seal-done/NAME (across disks: copy, then
 // remove). On any failure nothing new is left in sealed/ or seal-done/ and
 // the original stays where it was.
-Result process(const fs::path& src, const Paths& p, const std::vector<vault::Recipient>& rs);
+// s012: a sealed item is recorded in the catalog (catalog/Record.hpp) with
+// `by` -- "hot", "right-click", "drop".
+Result process(const fs::path& src, const Paths& p, const std::vector<vault::Recipient>& rs,
+               const std::string& by = "hot");
 
 // Decides WHEN something dropped in seal/ is finished: a file's size and
 // mtime -- a folder's file count, total size and newest mtime, with no

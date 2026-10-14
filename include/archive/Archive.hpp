@@ -22,6 +22,8 @@
 namespace samson::archive {
 
 struct Skipped { std::string path; std::string why; };
+// One entry of a listing (the sealed index; s012 also the catalog).
+struct IndexEntry { std::string path; char type; std::uint64_t size; std::int64_t mtime; };
 
 struct CreateResult {
     std::filesystem::path dir;            // outbox/<name>/
@@ -31,6 +33,7 @@ struct CreateResult {
     std::uint64_t bytes_out = 0;          // sealed bytes across all parts
     std::vector<PartInfo> parts;
     std::vector<Skipped> skipped;
+    std::vector<IndexEntry> entries;      // s012: the listing, as sealed in the index (for the catalog)
 };
 
 // Progress. A named report ("read", "checked", "restored", "gathering ...")
@@ -54,7 +57,6 @@ struct VerifyResult { bool ok = true; std::vector<std::string> problems; std::ui
 VerifyResult verify_parts(const std::filesystem::path& dir, const Progress& progress = {});
 
 // The sealed listing.
-struct IndexEntry { std::string path; char type; std::uint64_t size; std::int64_t mtime; };
 struct Index { std::string archive, created; std::vector<IndexEntry> entries; std::vector<Skipped> skipped; };
 Index read_index(const std::filesystem::path& dir, const std::vector<const vault::Identity*>& ids);
 
@@ -80,6 +82,13 @@ RestoreResult restore_paths(const std::filesystem::path& dir, const std::vector<
                             const std::filesystem::path& out, const std::vector<std::string>& paths,
                             const Progress& progress = {});
 
+// s012 (M8): the same, from ONE sealed folder (FOLDER.tar.zst.smsn, made
+// by seal_folder) -- for opening a single file found in the catalog. Into
+// out/<folder name>/..., staged and renamed like restore().
+RestoreResult restore_bundle_paths(const std::filesystem::path& smsn, const std::vector<const vault::Identity*>& ids,
+                                   const std::filesystem::path& out, const std::vector<std::string>& paths,
+                                   const Progress& progress = {});
+
 // s009 (Scott: "bind the files of a folder first"): one folder -> ONE sealed
 // tar.zst file (no parts, no index, no manifest) -- for the hot folder and
 // right-click Seal. Written via <out>.part, fsync'd, renamed; then PROVEN:
@@ -88,7 +97,10 @@ RestoreResult restore_paths(const std::filesystem::path& dir, const std::vector<
 // equal. Fail closed: an unreadable file, a file that changes, or any
 // difference -> nothing is left at `out` and vault::Error is thrown.
 // Entries are named "<folder name>/...", so it unpacks as the folder.
-struct BundleResult { std::uint64_t files = 0, dirs = 0, links = 0, bytes = 0; };
+struct BundleResult {
+    std::uint64_t files = 0, dirs = 0, links = 0, bytes = 0;
+    std::vector<IndexEntry> entries;      // s012: what is inside, tar order (for the catalog)
+};
 BundleResult seal_folder(const std::filesystem::path& dir, const std::filesystem::path& out,
                          const std::vector<vault::Recipient>& rs);
 

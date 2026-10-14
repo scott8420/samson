@@ -2,6 +2,7 @@
 #include "ContainersPage.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
+#include "CatalogPage.hpp"
 #include "Log.hpp"
 #include "SecretDialog.hpp"
 #include "vault/Error.hpp"
@@ -394,6 +395,7 @@ void Shell::update_actions() {  // helper: what can be pressed now
     if (m_archive) m_archive->refresh();
     if (m_containers) m_containers->refresh();
     if (m_restore) m_restore->refresh();
+    if (m_catalog) m_catalog->refresh();
     m_cancel_button.set_visible(running && !m_task_is_test);
     m_show_button.set_visible(m_opened_any);
     m_add_button.set_sensitive(!running);

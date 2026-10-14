@@ -23,6 +23,12 @@
 //   samson-cli container close FILE | --all
 //   samson-cli container list | info FILE | add FILE | remove FILE
 //   samson-cli container grow FILE --size 20G       (locked; the filesystem grows at the next open)
+//   samson-cli catalog status            (s012, M8: the catalog -- lease, entries waiting; asks nothing)
+//   samson-cli catalog unlock [--for day|week|month] [--recovery]   (PIN + touch once -> the lease)
+//   samson-cli catalog lock              (ends the lease)
+//   samson-cli catalog search WORD... | list | peek ID|NAME   (under the lease; --yubikey / --recovery
+//                                         reads once without leasing)
+//   samson-cli catalog scan DIR...       (older sealed files: name, size, date, where -- no key)
 //   samson-cli hot status                (M6: the hot folder -- folders, files waiting, samsond running?)
 //   samson-cli hot seal PATH...          (M6: right-click Seal -- like the hot folder: the seal into
 //                                         ~/Samson/sealed, the original into ~/Samson/seal-done; a folder
@@ -31,6 +37,8 @@
 // Global: --keyring PATH, --module PATH (PKCS#11 module, default libykcs11).
 
 #include "archive/Archive.hpp"
+#include "catalog/Catalog.hpp"
+#include "catalog/Record.hpp"
 #include "container/Container.hpp"
 #include "hot/Hot.hpp"
 #include "vault/Crypto.hpp"
@@ -59,6 +67,7 @@
 namespace v = samson::vault;
 namespace p11 = samson::vault::pkcs11;
 namespace fs = std::filesystem;
+namespace cat = samson::catalog;
 
 namespace {
 
@@ -74,7 +83,7 @@ struct Args {
 
 Args parse(int argc, char** argv) {
     static const std::set<std::string> with_value = {"--keyring", "--module", "--serial", "--label", "-o",
-                                                     "--outbox", "--part-size", "--size"};
+                                                     "--outbox", "--part-size", "--size", "--for"};
     Args a;
     for (int i = 1; i < argc; ++i) {
         std::string s = argv[i];
@@ -490,7 +499,12 @@ int seal(Ctx& c, const Args& a) {
         const fs::path in = a.pos[i];
         fs::path out = in;
         out += ".smsn";
-        try { v::seal_file_proved(in, out, rs); std::cout << "sealed  " << out.string() << "  (checked)\n"; }
+        try {
+            const auto info = v::seal_file_proved(in, out, rs);
+            std::cout << "sealed  " << out.string() << "  (checked)\n";
+            if (const auto why = cat::note(cat::file_entry(in, out, info, "cli"), rs); !why.empty())
+                std::cerr << "note    not in the catalog: " << why << "\n";
+        }
         catch (const v::Error& e) { ++bad; std::cerr << "FAILED  " << in.string() << ": " << e.what() << "\n"; }
     }
     return bad ? 1 : 0;
@@ -607,6 +621,8 @@ int archive_create(Ctx& c, const Args& a) {
         std::cout << "  " << r.skipped.size() << " not archived (also listed in the sealed index):\n";
         for (const auto& s : r.skipped) std::cout << "    " << s.path << ": " << s.why << "\n";
     }
+    if (const auto why = cat::note(cat::archive_entry(r, p.sources, "archive"), c.ring.recipients()); !why.empty())
+        std::cerr << "note    not in the catalog: " << why << "\n";
     std::cout << "upload the whole folder; keep a second copy off Degoo.\n";
     return 0;
 }
@@ -864,14 +880,167 @@ int hot_seal(Ctx& c, const Args& a) {
             ++bad; std::cerr << "FAILED  " << in.string() << ": already sealed\n";
             continue;
         }
-        const auto r = samson::hot::process(in, p, rs);
+        const auto r = samson::hot::process(in, p, rs, "right-click");
         if (r.ok) {
             std::cout << "sealed  " << r.out.string() << "  (checked)\n" << "kept    " << r.kept.string() << "\n";
             if (!r.why.empty()) std::cout << "note    " << r.why << "\n";
+            if (!r.catalog.empty()) std::cout << "note    not in the catalog: " << r.catalog << "\n";
         } else {
             ++bad; std::cerr << "FAILED  " << in.string() << ": " << r.why << "\n";
         }
     }
+    return bad ? 1 : 0;
+}
+
+// ── catalog (M8, s012) ──────────────────────────────────────────────────────
+std::string when(const std::string& iso) {          // "2026-10-13T20:01:02Z" -> "2026-10-13 20:01"
+    return iso.size() >= 16 ? iso.substr(0, 10) + " " + iso.substr(11, 5) : iso;
+}
+std::string until(std::int64_t t) {
+    std::time_t tt = static_cast<std::time_t>(t);
+    char b[32];
+    std::strftime(b, sizeof b, "%Y-%m-%d %H:%M", std::localtime(&tt));
+    return b;
+}
+std::size_t inbox_waiting(const cat::Paths& p) {
+    std::size_t n = 0;
+    std::error_code ec;
+    for (const auto& f : fs::directory_iterator(p.inbox(), ec)) {
+        const std::string s = f.path().filename().string();
+        if (s.size() > 11 && s.compare(s.size() - 11, 11, ".entry.smsn") == 0) ++n;
+    }
+    return n;
+}
+
+// The reader: the lease, or (--yubikey / --recovery) a key, once.
+const v::Identity* catalog_reader(Ctx& c, const Args& a, const cat::KeyFile& k) {
+    if (a.flag("--recovery") || a.flag("--yubikey")) return opening_identities(c, a.flag("--recovery"))[0];
+    cat::lease::Status st;
+    auto key = cat::lease::take(k, &st);
+    if (!key) {
+        std::string why = st.problem.empty() ? (st.expires ? "the lease ran out " + until(st.expires) : "no lease")
+                                             : st.problem;
+        throw std::runtime_error("the catalog is locked (" + why + ") -- samson-cli catalog unlock --for week");
+    }
+    auto* raw = key.get();
+    c.held.push_back(std::move(key));
+    return raw;
+}
+
+int catalog_status(Ctx& c) {
+    const auto p = cat::default_paths();
+    std::cout << "folder          " << p.dir.string() << "\n";
+    if (!cat::has_key(p)) {
+        std::cout << "catalog key     none yet (made at the first seal)\n";
+        return 0;
+    }
+    const auto k = cat::load_key(p);
+    std::cout << "catalog key     " << k.pub.fingerprint_hex() << " (made " << k.created << ")\n";
+    const auto st = cat::lease::status(k);
+    if (st.held) std::cout << "lease           held until " << until(st.expires) << "\n";
+    else if (!st.problem.empty()) std::cout << "lease           none -- " << st.problem << "\n";
+    else if (st.expires) std::cout << "lease           ran out " << until(st.expires) << " (removed)\n";
+    else std::cout << "lease           none (samson-cli catalog unlock --for week)\n";
+    std::error_code ec;
+    const auto sz = fs::file_size(p.db(), ec);
+    std::cout << "catalog         " << (ec ? std::string("not written yet") : human(sz) + " sealed") << "\n";
+    std::cout << "waiting         " << inbox_waiting(p) << " new entr" << (inbox_waiting(p) == 1 ? "y" : "ies") << "\n";
+    (void)c;
+    return 0;
+}
+
+int catalog_unlock(Ctx& c, const Args& a) {
+    const auto p = cat::default_paths();
+    const auto len = cat::lease::parse_length(a.get("--for", "week"));
+    const auto rs = c.ring.recipients();
+    v::check_policy(rs);
+    const auto k = cat::load_or_create_key(p, rs);
+    auto ids = opening_identities(c, a.flag("--recovery"));
+    auto key = cat::open_key(k, ids);
+    cat::lease::grant(k, *key, len);
+    const auto st = cat::lease::status(k);
+    std::cout << "catalog unlocked until " << until(st.expires) << " (GNOME Keyring)\n";
+    auto db = cat::Catalog::open(p, *key, rs);
+    const auto n = db.counts();
+    std::cout << n.items << " items, " << n.members << " names inside";
+    if (db.merged()) std::cout << " (" << db.merged() << " new)";
+    std::cout << "\n";
+    for (const auto& w : db.problems()) std::cout << "note    " << w << "\n";
+    return 0;
+}
+
+int catalog_lock() {
+    std::cout << (cat::lease::end() ? "catalog locked (lease ended)\n" : "no lease was held\n");
+    return 0;
+}
+
+void print_item(const cat::Entry& e) {
+    std::cout << e.name << "  [" << e.kind << (e.scanned ? ", from outside" : "") << "]  "
+              << (e.size ? human(e.size) : (e.sealed_size ? human(e.sealed_size) + " sealed" : std::string("?")))
+              << "  " << when(e.sealed_at) << "  " << e.id.substr(0, 8) << "\n"
+              << "    " << e.sealed << "\n";
+}
+
+int catalog_search(Ctx& c, const Args& a, bool list) {
+    const auto p = cat::default_paths();
+    const auto k = cat::load_key(p);
+    const v::Identity* id = catalog_reader(c, a, k);
+    auto db = cat::Catalog::open(p, *id, c.ring.recipients());
+    std::string q;
+    if (!list) for (std::size_t i = 2; i < a.pos.size(); ++i) q += (q.empty() ? "" : " ") + a.pos[i];
+    const auto hits = list ? [&] { std::vector<cat::Hit> h; for (auto& e : db.items()) h.push_back({std::move(e), ""}); return h; }()
+                           : db.search(q);
+    std::string last;
+    for (const auto& h : hits) {
+        if (h.member.empty()) { print_item(h.item); last.clear(); continue; }
+        if (last != h.item.id) { std::cout << "inside " << h.item.name << "  (" << h.item.sealed << ")\n"; last = h.item.id; }
+        std::cout << "    " << h.member << "\n";
+    }
+    std::cout << hits.size() << (hits.size() == 1 ? " hit" : " hits") << "\n";
+    return 0;
+}
+
+int catalog_peek(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("catalog peek ID|NAME");
+    const auto p = cat::default_paths();
+    const auto k = cat::load_key(p);
+    const v::Identity* id = catalog_reader(c, a, k);
+    auto db = cat::Catalog::open(p, *id, c.ring.recipients());
+    const std::string want = a.pos[2];
+    std::vector<cat::Entry> found;
+    for (auto& e : db.items())
+        if (e.id.rfind(want, 0) == 0 || e.name == want) found.push_back(std::move(e));
+    if (found.empty()) throw std::runtime_error("nothing in the catalog called " + want);
+    if (found.size() > 1) {
+        std::cout << found.size() << " match -- give the id:\n";
+        for (const auto& e : found) print_item(e);
+        return 1;
+    }
+    const auto e = *db.item(found[0].id);
+    print_item(e);
+    if (!e.source.empty()) std::cout << "    from    " << e.source << "\n";
+    std::cout << "    sealed  " << when(e.sealed_at) << " by " << e.by << "\n";
+    if (!e.sha256.empty()) std::cout << "    sha256  " << e.sha256 << "\n";
+    if (e.kind != "file")
+        std::cout << "    holds   " << e.files << " files, " << e.dirs << " folders" << (e.links ? ", " + std::to_string(e.links) + " links" : "") << "\n";
+    for (const auto& m : e.members)
+        std::cout << "      " << (m.type == 'd' ? "d " : m.type == 'l' ? "l " : "  ") << m.path
+                  << (m.type == 'f' ? "  " + human(m.size) : "") << "\n";
+    return 0;
+}
+
+int catalog_scan(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("catalog scan DIR...");
+    const auto p = cat::default_paths();
+    const auto rs = c.ring.recipients();
+    v::check_policy(rs);
+    int bad = 0;
+    for (std::size_t i = 2; i < a.pos.size(); ++i) {
+        const auto r = cat::scan(p, a.pos[i], rs);
+        std::cout << a.pos[i] << ": " << r.files << " files, " << r.folders << " folders, " << r.archives << " archives added\n";
+        for (const auto& w : r.problems) { ++bad; std::cerr << "FAILED  " << w << "\n"; }
+    }
+    std::cout << "(names, sizes and dates only -- the catalog reads them at the next unlock or search)\n";
     return bad ? 1 : 0;
 }
 
@@ -886,6 +1055,7 @@ int usage() {
         "samson-cli container create FILE --size 10G | open FILE [--recovery] | close FILE|--all\n"
         "samson-cli container list | info FILE | add FILE | remove FILE | grow FILE --size 20G\n"
         "samson-cli hot status | seal PATH...\n"
+        "samson-cli catalog status | unlock [--for day|week|month] | lock | search WORD... | list | peek ID|NAME | scan DIR...\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -930,6 +1100,17 @@ int main(int argc, char** argv) {
             const std::string sub = a.pos.size() > 1 ? a.pos[1] : "status";
             if (sub == "status") return hot_status();
             if (sub == "seal") return hot_seal(c, a);
+            return usage();
+        }
+        if (cmd == "catalog") {
+            const std::string sub = a.pos.size() > 1 ? a.pos[1] : "status";
+            if (sub == "status") return catalog_status(c);
+            if (sub == "unlock") return catalog_unlock(c, a);
+            if (sub == "lock") return catalog_lock();
+            if (sub == "search") return catalog_search(c, a, false);
+            if (sub == "list") return catalog_search(c, a, true);
+            if (sub == "peek") return catalog_peek(c, a);
+            if (sub == "scan") return catalog_scan(c, a);
             return usage();
         }
         if (cmd == "container") {

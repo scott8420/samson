@@ -1,4 +1,5 @@
 #include "core/Runner.hpp"
+#include "catalog/Record.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
 
@@ -83,8 +84,10 @@ void Runner::work(std::vector<Job> jobs, std::vector<vault::Recipient> rs, const
                 fs::path out = j.path;
                 out += ".smsn";
                 if (fs::exists(out)) throw vault::Error(vault::Errc::Io, "already sealed: " + out.filename().string() + " exists");
-                vault::seal_file(j.path, out, rs);
+                const auto info = vault::seal_file(j.path, out, rs);
                 ++sealed;
+                // s012 (M8): the catalog entry -- quiet, the seal stands either way.
+                catalog::note(catalog::file_entry(j.path, out, info, "window"), rs);
                 post({RunEvent::Type::Done, j.id, out.string(), ""});
             } else {
                 if (!id) throw vault::Error(vault::Errc::NoKey, "no key unlocked");

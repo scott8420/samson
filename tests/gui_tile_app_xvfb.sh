@@ -27,6 +27,7 @@ for m in /usr/lib/softhsm/libsofthsm2.so /usr/lib64/pkcs11/libsofthsm2.so; do [[
 
 W="$(mktemp -d)"; echo "work + screenshots: $W"
 export HOME=$W SOFTHSM2_CONF=$W/softhsm2.conf XDG_CONFIG_HOME=$W/config XDG_DATA_HOME=$W/share XDG_RUNTIME_DIR=$W/run
+export SAMSON_CATALOG_DIR="$W/catalog"   # s012: a test never writes the real catalog
 export DISPLAY=:95 GDK_BACKEND=x11 GSK_RENDERER=cairo NO_AT_BRIDGE=1 GTK_A11Y=none SAMSON_PKCS11_MODULE=$mod
 export SAMSON_HOT_DIR=$W/Samson
 mkdir -p $W/tokens $W/run $W/media $W/share/dbus-1/services; chmod 700 $W/run
@@ -105,6 +106,7 @@ shot 03-dropped
 chk "sealed: Samson/sealed/scan.pdf.smsn" test -f $W/Samson/sealed/scan.pdf.smsn
 chk "sealed: the folder as ONE Receipts.tar.zst.smsn" test -f $W/Samson/sealed/Receipts.tar.zst.smsn
 chk "originals moved to seal-done (file and folder)" bash -c "test -f $W/Samson/seal-done/scan.pdf && test -f $W/Samson/seal-done/Receipts/2025/r1.txt && ! test -e $W/out/scan.pdf"
+chk "s012: the drop window recorded both in the catalog" bash -c "test \$(ls $W/catalog/inbox/*.entry.smsn | wc -l) -eq 2"
 chk "the paper code opens it -- same bytes" bash -c "mkdir -p $W/check && echo '$code' | $B/samson-cli open --recovery -o $W/check $W/Samson/sealed/scan.pdf.smsn >/dev/null 2>&1 && cmp -s $W/check/scan.pdf $W/scan.orig"
 chk "log: counts only (no names)" bash -c "grep -q 'drop window: 2 sealed, 0 not' $W/app.log && ! grep -q 'scan.pdf\|Receipts' $W/app.log"
 echo "-- a .smsn dropped: left alone, said so --"

@@ -74,6 +74,23 @@ Bytes sha256(const std::uint8_t* p, std::size_t n) {
     return out;
 }
 
+Sha256::Sha256() : m_ctx(EVP_MD_CTX_new()) {
+    if (!m_ctx || EVP_DigestInit_ex(static_cast<EVP_MD_CTX*>(m_ctx), EVP_sha256(), nullptr) != 1) {
+        EVP_MD_CTX_free(static_cast<EVP_MD_CTX*>(m_ctx));
+        fail("EVP_DigestInit_ex");
+    }
+}
+Sha256::~Sha256() { EVP_MD_CTX_free(static_cast<EVP_MD_CTX*>(m_ctx)); }
+void Sha256::update(const std::uint8_t* p, std::size_t n) {
+    if (n && EVP_DigestUpdate(static_cast<EVP_MD_CTX*>(m_ctx), p, n) != 1) fail("EVP_DigestUpdate");
+}
+Bytes Sha256::final() {
+    Bytes out(32);
+    unsigned int l = 0;
+    if (EVP_DigestFinal_ex(static_cast<EVP_MD_CTX*>(m_ctx), out.data(), &l) != 1 || l != 32) fail("EVP_DigestFinal_ex");
+    return out;
+}
+
 bool ct_equal(const Bytes& a, const Bytes& b) {
     return a.size() == b.size() && CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
 }

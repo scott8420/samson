@@ -1,3 +1,4 @@
+#include "catalog/Record.hpp"
 #include "hot/Hot.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
@@ -92,7 +93,7 @@ bool move_original(const fs::path& from, const fs::path& to, std::string& why) {
 }
 }  // namespace
 
-Result process(const fs::path& src, const Paths& p, const std::vector<vault::Recipient>& rs) {
+Result process(const fs::path& src, const Paths& p, const std::vector<vault::Recipient>& rs, const std::string& by) {
     Result r;
     r.in = src;
     std::error_code ec;
@@ -120,10 +121,11 @@ Result process(const fs::path& src, const Paths& p, const std::vector<vault::Rec
     r.out = p.sealed / (pick.string() + tail);
     r.kept = p.done / pick;
 
+    catalog::Entry entry;
     try {
         fs::create_directories(p.sealed);
-        if (folder) archive::seal_folder(src, r.out, rs);
-        else vault::seal_file_proved(src, r.out, rs);
+        if (folder) entry = catalog::folder_entry(src, r.out, archive::seal_folder(src, r.out, rs), by);
+        else entry = catalog::file_entry(src, r.out, vault::seal_file_proved(src, r.out, rs), by);
     } catch (const std::exception& e) {
         r.why = e.what();
         return r;
@@ -140,6 +142,7 @@ Result process(const fs::path& src, const Paths& p, const std::vector<vault::Rec
     }
     r.ok = true;
     r.why = why;   // a note when the copy worked but the source stayed
+    r.catalog = catalog::note(entry, rs);
     return r;
 }
 

@@ -1,6 +1,7 @@
 #include "Shell.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
+#include "CatalogPage.hpp"
 #include "ContainersPage.hpp"
 #include "Log.hpp"
 
@@ -148,6 +149,23 @@ void Shell::build_restore_page() {  // zone: Check & Restore
     m_restore = std::make_unique<RestorePage>(std::move(h));
     m_restore->build();
     m_stack.add(*m_restore, "restore", "Check & Restore");
+}
+
+void Shell::build_catalog_page() {  // zone: Catalog (M8, s012)
+    CatalogPage::Host h;
+    h.runner = &m_runner;
+    h.wake = [this] { m_dispatch.emit(); };
+    h.other_busy = [this] { return m_runner.running() && !m_sink; };
+    h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_catalog->on_event(e); }; update_actions(); };
+    h.task_ended = [this] { m_sink = nullptr; update_actions(); };
+    h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
+    h.identity = [this] { return static_cast<const vault::Identity*>(m_identity.get()); };
+    h.recipients = [this] { return m_ring.recipients(); };
+    h.open_dir = [this] { return m_open_dir; };
+    h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
+    m_catalog = std::make_unique<CatalogPage>(std::move(h));
+    m_catalog->build();
+    m_stack.add(*m_catalog, "catalog", "Catalog");
 }
 
 void Shell::build_keys_page() {  // zone: the Keys page

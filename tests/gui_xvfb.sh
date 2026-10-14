@@ -17,6 +17,7 @@ for m in /usr/lib/softhsm/libsofthsm2.so /usr/lib64/pkcs11/libsofthsm2.so; do [[
 
 W="$(mktemp -d)"; echo "work + screenshots: $W"
 export SOFTHSM2_CONF=$W/softhsm2.conf XDG_CONFIG_HOME=$W/config XDG_RUNTIME_DIR=$W/run
+export SAMSON_CATALOG_DIR="$W/catalog"   # s012: a test never writes the real catalog
 export DISPLAY=:97 GDK_BACKEND=x11 GSK_RENDERER=cairo NO_AT_BRIDGE=1 GTK_A11Y=none
 mkdir -p $W/tokens $W/files/photos $W/run && chmod 700 $W/run
 printf 'directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = ERROR\n' $W > $SOFTHSM2_CONF
@@ -68,6 +69,7 @@ xdotool type --delay 20 123456; xdotool key Return; sleep 3; shot 05-done
 chk "unlocked with the 5C NFC" logged "unlocked 5C NFC"
 chk "run: 3 sealed, 1 opened" logged "finished: 3 sealed, 1 opened"
 chk "sealed files beside originals" test -e $W/files/taxes.pdf.smsn -a -e $W/files/letter.txt.smsn -a -e $W/files/photos/p1.jpg.smsn
+chk "s012: each window seal left a catalog entry (3, + the setup's CLI seal of old.txt)" bash -c "test \$(ls $W/catalog/inbox/*.entry.smsn | wc -l) -eq 4"
 chk "opened to the RAM folder" bash -c "[[ \$(cat $W/run/samson/open/old.txt) == 'old secret' ]]"
 
 echo "-- lock, then opening asks again --"

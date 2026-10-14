@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# catalog_e2e.sh -- M8 (s012): the catalog through samson-cli, with the lease
+# in a REAL GNOME Keyring (gnome-keyring-daemon on a private session bus).
+# Two SoftHSM2 tokens stand in for the YubiKeys; a real paper code.
+#
+#   tests/catalog_e2e.sh [build-dir]    needs: softhsm2, opensc, gnome-keyring,
+#                                       libsecret-tools (secret-tool), dbus-daemon
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+build="$(cd "${1:-$here/../build}" && pwd)"
+
+# Our own session bus + keyring, so nothing touches the caller's.
+if [[ -z ${SAMSON_CATALOG_E2E_INNER:-} ]]; then
+    command -v gnome-keyring-daemon >/dev/null || { echo "SKIP: gnome-keyring not installed"; exit 0; }
+    command -v secret-tool >/dev/null || { echo "SKIP: secret-tool (libsecret-tools) not installed"; exit 0; }
+    export SAMSON_CATALOG_E2E_INNER=1
+    exec dbus-run-session -- "$0" "$build" 2> >(grep -v 'fd limit' >&2)
+fi
+
+cli="$build/samson-cli"
+mod=""
+for m in /usr/lib/softhsm/libsofthsm2.so /usr/lib64/softhsm/libsofthsm.so /usr/lib64/pkcs11/libsofthsm2.so; do
+    [[ -f $m ]] && mod=$m && break
+done
+[[ -n $mod ]] || { echo "SKIP: softhsm2 not installed"; exit 0; }
+
+w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+export HOME="$w/home" XDG_RUNTIME_DIR="$w/run" XDG_CONFIG_HOME="$w/home/.config" XDG_DATA_HOME="$w/home/.local/share"
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$w/tokens" "$w/files"
+chmod 700 "$XDG_RUNTIME_DIR"
+export SOFTHSM2_CONF="$w/softhsm2.conf"
+printf 'directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = ERROR\n' "$w" > "$SOFTHSM2_CONF"
+eval "$(printf 'login\n' | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null)"
+ring="$w/keyring.json"
+catdir="$XDG_DATA_HOME/samson/catalog"
+S() { "$cli" --module "$mod" --keyring "$ring" "$@" </dev/null; }
+pass=0; fail=0
+ok()  { pass=$((pass+1)); echo "  PASS  $1"; }
+bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
+expect() { local name=$1; shift; if "$@" >"$w/out" 2>&1; then ok "$name"; else bad "$name"; cat "$w/out"; fi; }
+expect_fail() { local name=$1; shift; if "$@" >"$w/out" 2>&1; then bad "$name (succeeded)"; cat "$w/out"; else ok "$name"; fi; }
+has() { grep -q -- "$1" "$w/out" && ok "$2" || { bad "$2"; cat "$w/out"; }; }
+
+# ── keys: two tokens + paper ────────────────────────────────────────────────
+for t in nfc ci; do
+    softhsm2-util --init-token --free --label "yk-$t" --pin 123456 --so-pin 12345678 >/dev/null
+    pkcs11-tool --module "$mod" --token-label "yk-$t" --login --pin 123456 --keypairgen \
+        --key-type EC:prime256v1 --id 03 --label "Key Management" --usage-derive >/dev/null 2>&1
+done
+serial() { pkcs11-tool --module "$mod" -L 2>/dev/null | awk -v l="yk-$1" '
+    /token label/ {lab=$NF} /serial num/ {if (lab==l) print $NF}'; }
+echo 123456 | "$cli" --module "$mod" --keyring "$ring" keys add-yubikey --serial "$(serial nfc)" --label "5C NFC" >/dev/null
+echo 123456 | "$cli" --module "$mod" --keyring "$ring" keys add-yubikey --serial "$(serial ci)" --label 5Ci >/dev/null
+rm -f "$w/fifo"; mkfifo "$w/fifo"
+"$cli" --keyring "$ring" keys add-recovery <"$w/fifo" >"$w/paper" 2>&1 & pid=$!
+exec 7>"$w/fifo"
+for _ in $(seq 50); do grep -q Fingerprint "$w/paper" 2>/dev/null && break; sleep 0.1; done
+code=$(sed -n '/SAMSON RECOVERY KEY/,/Fingerprint/p' "$w/paper" | grep -E '^    [A-Z2-7]{4} ' | sed 's/^ *//' | tr '\n' ' ')
+echo "$code" >&7; exec 7>&-; wait $pid
+S keys list | grep -q 'ready to seal' || { echo "key setup failed"; exit 1; }
+
+# ── some sealed things, from before the catalog ─────────────────────────────
+mkdir -p "$w/files/Taxes/2025"
+echo "return" > "$w/files/Taxes/2025/Return_Final.pdf"
+echo "letter" > "$w/files/letter to aunt may.odt"
+# (sealed into a throwaway catalog: as if sealed before M8, unrecorded)
+SAMSON_CATALOG_DIR="$w/pre-m8" S seal "$w/files/letter to aunt may.odt" >/dev/null
+tar --zstd -cf "$w/files/Taxes.tar.zst" -C "$w/files" Taxes   # stands in for a sealed folder
+SAMSON_CATALOG_DIR="$w/pre-m8" S seal "$w/files/Taxes.tar.zst" >/dev/null
+
+echo "-- status before anything --"
+expect "status: no catalog key yet" S catalog status
+has "none yet" "status says the key is made at the first seal"
+expect_fail "search with no catalog at all: refused" S catalog search letter
+
+echo "-- scan (no key, no PIN) --"
+expect "scan the older sealed files" S catalog scan "$w/files"
+has "1 files, 1 folders, 0 archives added" "scan: 1 file, 1 folder"
+[[ -f $catdir/catalog-key.json ]] && ok "the catalog key was made (public keys only)" || bad "the catalog key was made"
+[[ $(stat -c %a "$catdir") == 700 ]] && ok "catalog folder 0700" || bad "catalog folder 0700"
+ls "$catdir/inbox/"*.entry.smsn >/dev/null 2>&1 && ok "entries waiting in the inbox" || bad "entries waiting in the inbox"
+! grep -rqa "aunt" "$catdir" && ok "no name readable anywhere in the catalog folder" || bad "no name readable in the catalog folder"
+expect "status: no lease, 2 waiting" S catalog status
+has "lease           none" "status: lease none"
+has "waiting         2 new entries" "status: 2 waiting"
+
+echo "-- locked --"
+expect_fail "search without a lease: refused" S catalog search letter
+has "the catalog is locked" "refusal in plain words (catalog is locked ... unlock)"
+
+echo "-- read once with the paper, no lease --"
+expect "search --recovery reads once" bash -c "printf '%s\n' '$code' | '$cli' --module '$mod' --keyring '$ring' catalog search letter --recovery"
+has "letter to aunt may.odt" "found the letter"
+[[ ! -f $catdir/inbox/*.entry.smsn ]] 2>/dev/null; ls "$catdir/inbox/"*.entry.smsn >/dev/null 2>&1 && bad "inbox merged" || ok "inbox merged into the db"
+[[ -f $catdir/catalog.db.smsn ]] && ok "catalog.db.smsn written" || bad "catalog.db.smsn written"
+head -c 9 "$catdir/catalog.db.smsn" | grep -q 'SAMSON/1' && ok "db is a Samson sealed file" || bad "db is a Samson sealed file"
+expect "status after: still no lease" S catalog status
+has "lease           none" "reading once leaves no lease"
+
+echo "-- unlock --"
+expect_fail "unlock for a year: refused" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog unlock --for year"
+expect "unlock --for week (PIN once)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog unlock --for week"
+has "catalog unlocked until" "says until when"
+has "2 items" "says what it holds"
+secret-tool search --all xdg:schema io.github.example.Samson.CatalogLease >"$w/out" 2>&1 || true
+has "Samson catalog (until" "the lease is in GNOME Keyring, labelled"
+expect "status: lease held" S catalog status
+has "lease           held until" "status: held until"
+
+echo "-- under the lease: no PIN --"
+expect "search (stdin closed -- no PIN possible)" S catalog search aunt
+has "letter to aunt may.odt" "search by part of a name"
+expect "search: two words" S catalog search LETTER may
+has "1 hit" "two words, any case: 1 hit"
+expect "list" S catalog list
+has "2 hits" "list: both"
+expect "peek by name" S catalog peek "letter to aunt may.odt"
+has "from outside" "peek: a scanned entry says so"
+expect "a new scan merges at the next search" S catalog scan "$w/files"
+expect "search after a re-scan: still one letter" S catalog search letter
+has "1 hit" "a re-scan does not double an item"
+
+echo "-- lock --"
+expect "lock" S catalog lock
+has "catalog locked" "lock says so"
+expect_fail "search after lock: refused" S catalog search letter
+secret-tool search --all xdg:schema io.github.example.Samson.CatalogLease >"$w/out" 2>&1 || true
+! grep -q "Samson catalog" "$w/out" && ok "nothing left in GNOME Keyring" || bad "nothing left in GNOME Keyring"
+expect "lock again: nothing held" S catalog lock
+has "no lease was held" "second lock: no lease"
+
+echo "-- expiry and a spoiled lease --"
+fp=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['fp'])" "$catdir/catalog-key.json")
+printf 'samson-lease-v1 1000 %064d' 0 | secret-tool store --label "old" xdg:schema io.github.example.Samson.CatalogLease fp "$fp"
+expect "status with an expired lease" S catalog status
+has "ran out" "status: ran out"
+secret-tool lookup xdg:schema io.github.example.Samson.CatalogLease fp "$fp" >"$w/out" 2>&1 || true
+[[ ! -s $w/out ]] && ok "an expired lease is removed" || bad "an expired lease is removed"
+printf 'samson-lease-v1 9999999999 %064d' 7 | secret-tool store --label "bad" xdg:schema io.github.example.Samson.CatalogLease fp "$fp"
+expect "status with a lease that is not the catalog key" S catalog status
+has "did not match" "a wrong key in the lease: removed, said"
+expect_fail "and it does not read the catalog" S catalog search letter
+
+echo "-- the paper unlocks too; a day --"
+expect "unlock --for day --recovery" bash -c "printf '%s\n' '$code' | '$cli' --module '$mod' --keyring '$ring' catalog unlock --for day --recovery"
+expect "search under the paper's lease" S catalog search Taxes
+has "Taxes" "found the folder"
+
+echo "-- every seal records (CP2) --"
+echo "fresh words" > "$w/files/minutes.txt"
+expect "CLI seal" S seal "$w/files/minutes.txt"
+! grep -q "not in the catalog" "$w/out" && ok "CLI seal: no catalog note" || bad "CLI seal: catalog note"
+expect "search finds the CLI seal (no PIN)" S catalog search minutes
+has "minutes.txt  \[file\]" "a real seal is a file, not 'from outside'"
+expect "peek it" S catalog peek minutes.txt
+has "sha256  $(sha256sum "$w/files/minutes.txt" | cut -c1-64)" "peek shows the plaintext SHA-256 (matches sha256sum)"
+has "by cli" "peek: sealed by cli"
+export SAMSON_HOT_DIR="$w/hot"
+mkdir -p "$w/files/Receipts/2026"; echo r1 > "$w/files/Receipts/2026/hardware store.pdf"; echo r2 > "$w/files/Receipts/gas.pdf"
+expect "right-click Seal a folder (hot seal)" S hot seal "$w/files/Receipts"
+expect "search inside the folder's tar" S catalog search hardware
+has "inside Receipts" "found inside Receipts"
+has "Receipts/2026/hardware store.pdf" "the path inside"
+expect "peek the folder" S catalog peek Receipts
+has "by right-click" "folder: sealed by right-click"
+has "holds   2 files, 2 folders" "folder: counts"
+mkdir -p "$w/src/Pictures/2019"; echo jpg > "$w/src/Pictures/2019/lake sunset.jpg"
+expect "archive init" S archive init yearly --outbox "$w/outbox" "$w/src/Pictures"
+expect "archive create" S archive create yearly
+! grep -q "not in the catalog" "$w/out" && ok "archive: no catalog note" || bad "archive: catalog note"
+expect "search inside the archive" S catalog search sunset
+has "Pictures/2019/lake sunset.jpg" "an archive's listing is searchable"
+expect "peek the archive" S catalog peek "yearly-$(date +%F)"
+has "\[archive\]" "the archive is an archive"
+
+echo "-- the hot folder (samsond) records; Lock All ends the lease --"
+"$build/samsond" --keyring "$ring" --settle 300 </dev/null >/dev/null 2>"$w/d.log" & d=$!
+G() { gdbus call --session -d io.github.example.Samson.Daemon -o /io/github/example/Samson/Daemon "$@" 2>&1; }
+for _ in $(seq 50); do G -m org.freedesktop.DBus.Properties.Get io.github.example.Samson.Daemon1 KeysReady 2>/dev/null | grep -q true && break; sleep 0.1; done
+echo "dropped" > "$SAMSON_HOT_DIR/seal/dropped note.txt"
+for _ in $(seq 80); do grep -q "sealed and proved" "$w/d.log" && break; sleep 0.1; done
+grep -q "sealed and proved 1 file" "$w/d.log" && ok "samsond sealed the drop" || { bad "samsond sealed the drop"; cat "$w/d.log"; }
+! grep -q "catalog:" "$w/d.log" && ok "samsond: no catalog trouble logged" || { bad "samsond: catalog trouble"; cat "$w/d.log"; }
+! grep -q "dropped note" "$w/d.log" && ok "samsond's log still names no file" || bad "samsond's log names a file"
+expect "search finds the hot-folder seal" S catalog search dropped
+expect "peek: by hot" S catalog peek "dropped note.txt"
+has "by hot" "hot-folder seal recorded by hot"
+out=$(G -m io.github.example.Samson.Daemon1.LockAll)
+[[ $out == "(@as [],)" ]] && ok "tile Lock All (nothing open)" || { bad "tile Lock All"; echo "$out"; }
+grep -q "catalog lease ended" "$w/d.log" && ok "Lock All ended the catalog lease (journal says so)" || { bad "Lock All ended the lease"; cat "$w/d.log"; }
+expect_fail "search after Lock All: locked" S catalog search dropped
+kill -TERM $d; wait $d || true
+unset SAMSON_HOT_DIR
+
+echo "-- no GNOME Keyring --"
+DBUS_SESSION_BUS_ADDRESS=unix:path=$w/nobus "$cli" --module "$mod" --keyring "$ring" catalog status </dev/null >"$w/out" 2>&1 || true
+has "GNOME Keyring did not answer" "status without a keyring: says so"
+expect_fail "search without a keyring: refused" env DBUS_SESSION_BUS_ADDRESS=unix:path=$w/nobus "$cli" --module "$mod" --keyring "$ring" catalog search letter
+
+echo "-- without Samson (FORMAT.md) --"
+if command -v sqlite3 >/dev/null && python3 -c "import cryptography" 2>/dev/null; then
+    printf '%s\n' "$code" | python3 -I "$here/reference_open.py" --paper "$catdir/catalog.db.smsn" "$w/plain.db" >/dev/null 2>&1 \
+        && ok "reference_open.py --paper opens the db" || bad "reference_open.py --paper opens the db"
+    [[ $(sqlite3 "$w/plain.db" "select count(*) from items where name like '%aunt%'") == 1 ]] \
+        && ok "sqlite3 reads it: the letter is there" || bad "sqlite3 reads it"
+    rm -f "$w/plain.db"
+else
+    echo "  (skipped: sqlite3 or python3-cryptography missing)"
+fi
+
+echo "-- logs / leaks --"
+! grep -rqa "Return_Final\|aunt" "$catdir" && ok "after all that: no name in the clear on disk" || bad "no name in the clear on disk"
+
+echo "$pass pass / $fail fail"
+[[ $fail -eq 0 ]]

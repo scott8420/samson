@@ -17,6 +17,7 @@ for t in Xvfb xdotool import dbus-run-session openssl; do
 done
 W="$(mktemp -d)"; echo "work + screenshots: $W"
 export XDG_CONFIG_HOME=$W/config XDG_RUNTIME_DIR=$W/run HOME=$W
+export SAMSON_CATALOG_DIR="$W/catalog"   # s012: a test never writes the real catalog
 export DISPLAY=:93 GDK_BACKEND=x11 GSK_RENDERER=cairo NO_AT_BRIDGE=1 GTK_A11Y=none
 export SAMSON_YKPIV=$B/libfake_ykpiv.so SAMSON_FAKE_YK=$W/yk.json SAMSON_FAKE_YK_LAYOUT=23
 mkdir -p $W/run $W/config/samson && chmod 700 $W/run

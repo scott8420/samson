@@ -177,7 +177,7 @@ void DropWindow::worker(std::vector<fs::path> paths) {
             const auto st = fs::symlink_status(in, ec);
             if (ec || !(fs::is_regular_file(st) || fs::is_directory(st))) { push(false, name + " -- not a file or folder"); continue; }
             if (fs::is_regular_file(st) && in.extension() == ".smsn") { push(false, name + " -- already sealed"); continue; }
-            const auto r = hot::process(in, hp, rs);
+            const auto r = hot::process(in, hp, rs, "drop");
             if (r.ok) push(true, r.out.filename().string() + "  (checked; original in seal-done)");
             else push(false, name + " -- " + r.why);
         }

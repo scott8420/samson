@@ -21,6 +21,19 @@ Bytes  hmac_sha256(const Secret& key, const std::uint8_t* msg, std::size_t len);
 
 Bytes  sha256(const std::uint8_t* p, std::size_t n);
 
+// Streaming SHA-256 (s012: the catalog's plaintext hash, taken while sealing).
+class Sha256 {
+public:
+    Sha256();
+    ~Sha256();
+    Sha256(const Sha256&) = delete;
+    Sha256& operator=(const Sha256&) = delete;
+    void  update(const std::uint8_t* p, std::size_t n);
+    Bytes final();                  // 32 bytes; the object is spent after
+private:
+    void* m_ctx;                    // EVP_MD_CTX
+};
+
 // Constant-time equality (CRYPTO_memcmp); false on length mismatch.
 bool   ct_equal(const Bytes& a, const Bytes& b);
 

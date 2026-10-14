@@ -50,6 +50,7 @@ class ShortcutsDialog;
 class SecretDialog;
 class ArchivePage;
 class RestorePage;
+class CatalogPage;
 class ContainersPage;
 class PaperKeyDialog;
 class KeysHelp;
@@ -80,6 +81,7 @@ private:
     void build_archive_page();                   // category: zone: the Archive page (ArchivePage)
     void build_restore_page();                   // category: zone: Check & Restore (RestorePage)
     void build_containers_page();                // category: zone: Containers (ContainersPage, M5)
+    void build_catalog_page();                   // category: zone: Catalog (CatalogPage, M8)
     void watch_screen_lock();                    // category: bindings: lock containers when the screen locks
     Glib::RefPtr<Gio::Menu> build_menu();        // category: zone: hamburger model
 
@@ -216,6 +218,7 @@ private:
     std::unique_ptr<ArchivePage>     m_archive;
     std::unique_ptr<RestorePage>     m_restore;
     std::unique_ptr<ContainersPage>  m_containers;
+    std::unique_ptr<CatalogPage>     m_catalog;
     unsigned                         m_screen_sub = 0;     // org.gnome.ScreenSaver ActiveChanged
     bool                             m_leave_open = false; // quit chosen with a container that would not lock
 };

@@ -68,6 +68,15 @@ std::string slurp(const fs::path& p) {
 }
 
 // ── create: the walk ────────────────────────────────────────────────────────
+std::vector<IndexEntry> to_entries(const ordered_json& j) {
+    std::vector<IndexEntry> out;
+    out.reserve(j.size());
+    for (const auto& e : j)
+        out.push_back({e.at("p").get<std::string>(), e.at("t").get<std::string>()[0],
+                       e.at("s").get<std::uint64_t>(), e.at("m").get<std::int64_t>()});
+    return out;
+}
+
 struct Writer {
     struct ::archive* a = nullptr;
     vault::SealWriter* sw = nullptr;
@@ -212,7 +221,10 @@ struct Reader {
     struct ::archive* a = nullptr;
 
     Reader(const fs::path& dir, const std::vector<const vault::Identity*>& ids)
-        : src(part_paths(dir, load_manifest(dir, base_name(dir)))), in(&src), open(in, ids) {
+        : Reader(part_paths(dir, load_manifest(dir, base_name(dir))), ids) {}
+    // s012: any sealed tar.zst stream -- an archive's parts, or ONE sealed folder.
+    Reader(std::vector<fs::path> parts, const std::vector<const vault::Identity*>& ids)
+        : src(std::move(parts)), in(&src), open(in, ids) {
         a = archive_read_new();
         archive_read_support_filter_zstd(a);
         archive_read_support_format_tar(a);
@@ -323,6 +335,7 @@ CreateResult create(const Profile& p, const std::vector<vault::Recipient>& rs,
         idx["archive"] = res.name;
         idx["created"] = date;
         idx["counts"] = {{"files", res.files}, {"dirs", res.dirs}, {"links", res.links}, {"bytes", res.bytes_in}};
+        res.entries = to_entries(w.entries);
         idx["entries"] = std::move(w.entries);
         idx["skipped"] = ordered_json::array();
         for (const auto& s : res.skipped) idx["skipped"].push_back({{"p", s.path}, {"why", s.why}});
@@ -494,11 +507,13 @@ VerifyResult verify_deep(const fs::path& dir, const std::vector<const vault::Ide
 
 // ── restore ─────────────────────────────────────────────────────────────────
 namespace {
-RestoreResult restore_impl(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
+RestoreResult restore_impl(const std::vector<fs::path>& parts, const std::string& name,
+                           const std::vector<const vault::Identity*>& ids,
                            const fs::path& out, const std::function<bool(const std::string&)>& wanted,
-                           const Progress& progress) {
+                           const Progress& progress, bool strip_top = false) {
+    // strip_top (s012, one sealed folder): its entries already start with
+    // "<folder>/", which IS out/<name> -- not a folder inside it.
     RestoreResult res;
-    const std::string name = base_name(dir);
     const fs::path final_dir = out / name;
     const fs::path stage = out / (name + ".incomplete");
     if (fs::exists(final_dir)) throw Error(Errc::Io, "already restored: " + final_dir.string());
@@ -519,7 +534,7 @@ RestoreResult restore_impl(const fs::path& dir, const std::vector<const vault::I
         return true;
     };
     try {
-        Reader rd(dir, ids);
+        Reader rd(parts, ids);
         archive_entry* e = nullptr;
         std::uint64_t next = kProgressEvery, next_tick = kTickEvery, seen = 0;
         for (;;) {
@@ -533,7 +548,16 @@ RestoreResult restore_impl(const fs::path& dir, const std::vector<const vault::I
                 rd.check(archive_read_data_skip(rd.a), "skipping " + p);
                 continue;
             }
-            const std::string dest = (stage / p).string();
+            std::string rel = p;
+            if (strip_top) {
+                const auto slash = rel.find('/');
+                rel = slash == std::string::npos ? std::string() : rel.substr(slash + 1);
+                if (rel.empty()) {                       // the folder itself: that is the stage
+                    rd.check(archive_read_data_skip(rd.a), "skipping " + p);
+                    continue;
+                }
+            }
+            const std::string dest = (stage / rel).string();
             archive_entry_set_pathname(e, dest.c_str());
             if (archive_write_header(disk.get(), e) < ARCHIVE_WARN) la_fail(disk.get(), "restoring " + p);
             const void* blk;
@@ -567,11 +591,26 @@ RestoreResult restore_impl(const fs::path& dir, const std::vector<const vault::I
     }
     return res;
 }
+
+std::vector<fs::path> set_parts(const fs::path& dir) { return part_paths(dir, load_manifest(dir, base_name(dir))); }
+
+std::function<bool(const std::string&)> chosen(const std::vector<std::string>& paths) {
+    auto want = std::make_shared<std::set<std::string>>(paths.begin(), paths.end());
+    return [want](const std::string& p) {
+        // p itself, or any folder above it, was chosen.
+        for (std::string q = p;;) {
+            if (want->count(q)) return true;
+            const auto slash = q.rfind('/');
+            if (slash == std::string::npos) return false;
+            q.resize(slash);
+        }
+    };
+}
 }  // namespace
 
 RestoreResult restore(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
                       const fs::path& out, const std::vector<std::string>& only, const Progress& progress) {
-    return restore_impl(dir, ids, out, [&](const std::string& p) {
+    return restore_impl(set_parts(dir), base_name(dir), ids, out, [&](const std::string& p) {
         if (only.empty()) return true;
         for (const auto& g : only)
             if (fnmatch(g.c_str(), p.c_str(), 0) == 0 || p.rfind(g + "/", 0) == 0 || p == g) return true;
@@ -582,16 +621,18 @@ RestoreResult restore(const fs::path& dir, const std::vector<const vault::Identi
 RestoreResult restore_paths(const fs::path& dir, const std::vector<const vault::Identity*>& ids,
                             const fs::path& out, const std::vector<std::string>& paths, const Progress& progress) {
     if (paths.empty()) throw Error(Errc::Io, "nothing chosen to restore");
-    std::set<std::string> want(paths.begin(), paths.end());
-    return restore_impl(dir, ids, out, [&](const std::string& p) {
-        // p itself, or any folder above it, was chosen.
-        for (std::string q = p;;) {
-            if (want.count(q)) return true;
-            const auto slash = q.rfind('/');
-            if (slash == std::string::npos) return false;
-            q.resize(slash);
-        }
-    }, progress);
+    return restore_impl(set_parts(dir), base_name(dir), ids, out, chosen(paths), progress);
+}
+
+RestoreResult restore_bundle_paths(const fs::path& smsn, const std::vector<const vault::Identity*>& ids,
+                                   const fs::path& out, const std::vector<std::string>& paths,
+                                   const Progress& progress) {
+    if (paths.empty()) throw Error(Errc::Io, "nothing chosen to restore");
+    std::string name = smsn.filename().string();
+    for (const char* tail : {".smsn", ".zst", ".tar"})
+        if (name.size() > std::strlen(tail) && name.compare(name.size() - std::strlen(tail), std::strlen(tail), tail) == 0)
+            name.resize(name.size() - std::strlen(tail));
+    return restore_impl({smsn}, name, ids, out, chosen(paths), progress, true);
 }
 
 // ── scan: what create() would gather, no file read ──────────────────────────
@@ -774,7 +815,7 @@ BundleResult seal_folder(const fs::path& dir, const fs::path& out, const std::ve
             sw.finish();
             os.close();
             if (!os) throw Error(Errc::Io, "write failed");
-            made = {res.files, res.dirs, res.links, res.bytes_in};
+            made = {res.files, res.dirs, res.links, res.bytes_in, to_entries(w.entries)};
         }
         if (const int sfd = ::open(part.c_str(), O_RDONLY); sfd >= 0) {
             const int rc = ::fsync(sfd);

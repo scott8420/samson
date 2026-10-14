@@ -22,6 +22,7 @@ w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
 export SAMSON_YKPIV="$build/libfake_ykpiv.so"
 export SAMSON_FAKE_YK="$w/yk.json"
 export XDG_CONFIG_HOME="$w/config"
+export SAMSON_CATALOG_DIR="$w/catalog"   # s012: a test never writes the real catalog
 ring="$w/keyring.json"
 S() { "$cli" --keyring "$ring" "$@"; }
 pass=0; fail=0

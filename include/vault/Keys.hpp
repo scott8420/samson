@@ -13,8 +13,11 @@ namespace samson::vault {
 
 // Stanza types (FORMAT.md). Same math; the label says where the private half
 // lives, and the seal policy counts them.
-enum class KeyKind { Piv, Recovery };
-const char* stanza_type(KeyKind k);          // "piv-p256" / "recovery-p256"
+// Catalog (s012, M8): the catalog key -- a software key whose private half
+// is itself sealed to the YubiKeys + paper and leased into GNOME Keyring. It
+// reads catalog entries only; the seal policy never counts it.
+enum class KeyKind { Piv, Recovery, Catalog };
+const char* stanza_type(KeyKind k);          // "piv-p256" / "recovery-p256" / "catalog-p256"
 
 // A P-256 public key, held as its 33-byte SEC1 compressed encoding.
 class PublicKey {

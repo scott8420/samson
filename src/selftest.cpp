@@ -86,6 +86,10 @@ void roundtrip(const std::vector<core::FlatLine>& flat,
 }  // namespace
 
 int main() {
+    // s012: the Runner records seals in the catalog -- never the real one.
+    const auto catdir = std::filesystem::temp_directory_path() / "samson_selftest_catalog";
+    std::filesystem::remove_all(catdir);
+    ::setenv("SAMSON_CATALOG_DIR", catdir.c_str(), 1);
     std::cout << "samson_selftest -- recents pump + textmap mapping\n";
 
     // ── Undo -- the one door, two pictures, gestures, merging (s046) ──────────

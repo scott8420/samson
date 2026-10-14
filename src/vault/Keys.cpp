@@ -79,7 +79,12 @@ Secret derive(EVP_PKEY* priv, const PublicKey& peer) {
 }  // namespace
 
 const char* stanza_type(KeyKind k) {
-    return k == KeyKind::Piv ? "piv-p256" : "recovery-p256";
+    switch (k) {
+    case KeyKind::Piv: return "piv-p256";
+    case KeyKind::Recovery: return "recovery-p256";
+    case KeyKind::Catalog: return "catalog-p256";
+    }
+    return "recovery-p256";
 }
 
 PublicKey PublicKey::from_sec1(const Bytes& sec1) {

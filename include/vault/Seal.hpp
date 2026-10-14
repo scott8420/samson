@@ -73,8 +73,9 @@ void seal_stream(std::istream& in, std::ostream& out,
 void open_stream(std::istream& in, std::ostream& out,
                  const std::vector<const Identity*>& ids);
 
-// Files.
-void seal_file(const std::filesystem::path& in, const std::filesystem::path& out,
+// Files. A seal reports the plaintext it took in (s012: for the catalog).
+struct SealInfo { std::uint64_t bytes = 0; Bytes sha256; };
+SealInfo seal_file(const std::filesystem::path& in, const std::filesystem::path& out,
                const std::vector<Recipient>& rs, const Policy& p = {});
 void open_file(const std::filesystem::path& in, const std::filesystem::path& out,
                const std::vector<const Identity*>& ids);
@@ -84,7 +85,7 @@ void open_file(const std::filesystem::path& in, const std::filesystem::path& out
 // byte for byte with the original; check every recipient is named in the
 // header. Any difference: the .smsn is deleted and Errc::Corrupt is thrown.
 // (That the YubiKeys and the paper can unwrap is what Test Keys proves.)
-void seal_file_proved(const std::filesystem::path& in, const std::filesystem::path& out,
+SealInfo seal_file_proved(const std::filesystem::path& in, const std::filesystem::path& out,
                       const std::vector<Recipient>& rs, const Policy& p = {});
 
 // Which recipients a sealed file names (fingerprints, by stanza type), read

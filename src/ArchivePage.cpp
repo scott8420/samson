@@ -1,4 +1,5 @@
 #include "ArchivePage.hpp"
+#include "catalog/Record.hpp"
 #include "Log.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
@@ -487,6 +488,8 @@ void ArchivePage::on_create() {
         const auto sc = ar::scan(prof, reporter("scan"));
         runner->post({core::RunEvent::Type::Progress, "", "total", std::to_string(sc.files) + " files", sc.bytes});
         *result = ar::create(prof, rs, date, reporter("create"));
+        // s012 (M8): into the catalog with its listing. Quiet: the archive stands either way.
+        catalog::note(catalog::archive_entry(*result, prof.sources, "archive"), rs);
         return std::string("made");
     }, m_host.wake);
     update_buttons();

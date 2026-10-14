@@ -63,7 +63,7 @@ std::vector<Stanza> parse_header(const std::string& line) {
         if (!o.is_object()) bad("stanza not an object");
         Stanza s;
         s.type = str(o, "t");
-        if (s.type == "piv-p256" || s.type == "recovery-p256") {
+        if (known_stanza(s.type)) {
             s.fp = hex_decode(str(o, "fp"));
             if (!b64_decode(str(o, "epk"), s.epk)) bad("epk not base64");
             if (!b64_decode(str(o, "wk"), s.wk)) bad("wk not base64");

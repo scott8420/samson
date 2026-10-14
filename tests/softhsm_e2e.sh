@@ -20,6 +20,7 @@ mkdir -p "$w/tokens" "$w/files" "$w/run"
 printf 'directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = ERROR\n' "$w" > "$SOFTHSM2_CONF"
 export XDG_RUNTIME_DIR="$w/run"
 export XDG_CONFIG_HOME="$w/config"     # archive profiles live beside the default keyring
+export SAMSON_CATALOG_DIR="$w/catalog"   # s012: a test never writes the real catalog
 ring="$w/keyring.json"
 S() { "$cli" --module "$mod" --keyring "$ring" "$@" </dev/null; }   # no stdin unless given
 pass=0; fail=0
