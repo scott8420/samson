@@ -243,6 +243,18 @@ mkdir -p "$hd/seal/taxes"; echo again > "$hd/seal/taxes/x.txt"
 expect "same names again" D --once
 [[ -f "$hd/sealed/note (2).txt.smsn" && -f "$hd/seal-done/note (2).txt" ]] && ok "file name taken -> 'note (2).txt', both sides paired" || bad "file name taken -> 'note (2).txt'"
 [[ -f "$hd/sealed/taxes (2).tar.zst.smsn" && -d "$hd/seal-done/taxes (2)" && -f "$hd/seal-done/taxes/2025/w2.pdf" ]] && ok "folder name taken -> 'taxes (2)', nothing overwritten" || bad "folder name taken -> 'taxes (2)'"
+# s014 (M10 CP2 / CP3a): Preferences reach samsond -- notification without
+# names, a copy to the second home after a seal, Samson Trash's age limit.
+mkdir -p "$w/home2" "$XDG_CONFIG_HOME/samson" "$hd/trash/20000101-000000.000000000-old/aged"
+echo '{"name": "aged", "moved_at": "2000-01-01T00:00:00Z", "bytes": 4}' > "$hd/trash/20000101-000000.000000000-old/item.json"
+printf '{"notify_names": false, "mirror_after_seal": true, "second_home": "%s", "empty_trash_days": 30}\n' "$w/home2" > "$XDG_CONFIG_HOME/samson/settings.json"
+echo "third" > "$hd/seal/private name.txt"
+: > "$w/notes"
+expect "samsond --once with Preferences set" D --once
+grep -q "^Sealed 1 file" "$w/notes" && ! grep -q "private name" "$w/notes" && ok "notification without the name (Preferences)" || { bad "notification without the name"; cat "$w/notes"; }
+[[ -f "$w/home2/private name.txt.smsn" && -f "$w/home2/note.txt.smsn" ]] && ok "the new seal (and the rest of sealed/) copied to the second home" || bad "copied to the second home"
+[[ ! -e "$hd/trash/20000101-000000.000000000-old" ]] && ok "Samson Trash: the 2000 item (older than 30 days) deleted" || bad "trash age limit"
+rm -f "$XDG_CONFIG_HOME/samson/settings.json"
 expect_fail "open -o into the hot folder: refused" bash -c "echo '$code' | '$cli' --keyring '$ring' open --recovery -o '$hd/seal/x' '$hd/sealed/note.txt.smsn'"
 expect_fail "open -o into the hot folder via ..: refused" bash -c "echo '$code' | '$cli' --keyring '$ring' open --recovery -o '$hd/sealed/../seal' '$hd/sealed/note.txt.smsn'"
 expect "hot status names the folders" bash -c "'$cli' hot status | grep -q 'waiting *0 items'"

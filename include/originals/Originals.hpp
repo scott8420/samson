@@ -12,7 +12,9 @@
 //           nothing more, nothing less); (2) a Deep Check of the .smsn
 //           passed, and after the seal; (3) the second home holds a copy of
 //           the .smsn, byte for byte the same
-//   how     to the Trash (Files can put it back) -- never a delete
+//   how     to SAMSON TRASH (s014 CP3a, Scott: "a samson trash can and then
+//           a way to delete permanently") -- Put Back, or Delete
+//           Permanently / Empty, which ask first; never GNOME's Trash
 //   home    one folder Scott picks (an external drive, a backup folder);
 //           `mirror` copies sealed/ into it: new and changed files only,
 //           written .part -> fsync -> rename, never a delete there
@@ -99,6 +101,30 @@ Review judge(const catalog::Entry& e, const std::map<std::string, catalog::Check
              const std::optional<fs::path>& home, const hot::Paths& hp = hot::default_paths(),
              const std::function<void(std::uint64_t)>& progress = {}, const std::atomic<bool>* stop = nullptr);
 
+// ── Samson Trash (s014, M10 CP3a) ───────────────────────────────────────────
+//   <Samson folder>/trash/<when>-<id>/   one folder per original:
+//       <the original, its own name>     a file or a whole folder
+//       item.json                        {name, from, moved_at, bytes, sealed, id}
+// The move is one rename (the trash sits beside seal-done: the same drive).
+fs::path trash_dir(const hot::Paths& hp = hot::default_paths());
+struct TrashItem {
+    fs::path slot;                // trash/<when>-<id>
+    fs::path what;                // slot/<name>
+    std::string name, from, moved_at, sealed, id;
+    std::uint64_t bytes = 0;
+};
+std::vector<TrashItem> trash_list(const hot::Paths& hp = hot::default_paths());   // newest first
+// "" = moved; else why (nothing moved).
+std::string to_trash(const fs::path& original, const catalog::Entry& e, std::uint64_t bytes,
+                     const hot::Paths& hp = hot::default_paths());
+// Back where it came from (seal-done). Refused if something is there now.
+std::string put_back(const TrashItem& t, const hot::Paths& hp = hot::default_paths());
+// For good (asks first, in the window and the CLI). Only ever inside trash/.
+std::string delete_forever(const TrashItem& t, const hot::Paths& hp = hot::default_paths());
+struct EmptyResult { std::size_t removed = 0; std::uint64_t bytes = 0; std::vector<std::string> problems; };
+// Everything (older_than_days = 0), or what has been there longer than that.
+EmptyResult empty_trash(int older_than_days = 0, const hot::Paths& hp = hot::default_paths());
+
 struct CleanResult {
     std::size_t trashed = 0, refused = 0;
     std::uint64_t bytes = 0;
@@ -106,7 +132,7 @@ struct CleanResult {
     bool stopped = false;
 };
 // For each item: judge it AGAIN (nothing goes on an old verdict); Ready ->
-// the kept original to the Trash. Never deletes.
+// the kept original to Samson Trash. Never deletes.
 CleanResult clean(const std::vector<catalog::Entry>& items, const std::map<std::string, catalog::Check>& deep,
                   const std::optional<fs::path>& home, const hot::Paths& hp = hot::default_paths(),
                   const std::function<void(std::uint64_t)>& progress = {}, const std::atomic<bool>* stop = nullptr);

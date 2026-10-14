@@ -189,12 +189,12 @@ cp "$w/minutes.bak" "$m"
 expect "the checks merged into the catalog" S catalog list
 ! ls "$catdir"/inbox/*.entry.smsn >/dev/null 2>&1 && ok "inbox empty: checks merged" || bad "inbox not merged"
 
-echo "-- s014 M10: removing originals -- the gate, the second home, the Trash, revised files --"
+echo "-- s014 M10: removing originals -- the gate, the second home, Samson Trash, revised files --"
 expect "originals: a look (the lease, no PIN)" S originals
 has "wait    Receipts  -- no Deep Check since the seal" "Receipts waits: no Deep Check yet"
 ! grep -q "minutes.txt" "$w/out" && ok "a CLI seal (original not kept) is not listed" || bad "CLI seal listed"
 expect "clean --yes before the gate holds" S originals clean --yes
-has "0 original(s) to the Trash" "nothing goes"
+has "0 original(s) to Samson Trash" "nothing goes"
 [[ -d "$SAMSON_HOT_DIR/seal-done/Receipts" ]] && ok "Receipts still kept" || bad "Receipts still kept"
 expect "deep check Receipts (PIN once)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog check --deep Receipts"
 expect "originals after the deep check" S originals
@@ -213,10 +213,24 @@ expect "originals: ready" S originals
 has "ready   Receipts" "Receipts is ready"
 expect "clean without --yes: a look only" S originals clean
 [[ -d "$SAMSON_HOT_DIR/seal-done/Receipts" ]] && ok "a look moves nothing" || bad "a look moved something"
+expect "deep check again (PIN): passes -> moves by itself (Preferences: on by default)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog check --deep Receipts"
+has "1 original(s) passed every check -> Samson Trash" "said it moved"
+[[ ! -e "$SAMSON_HOT_DIR/seal-done/Receipts" ]] && ls "$SAMSON_HOT_DIR"/trash/*/Receipts/2026/"hardware store.pdf" >/dev/null 2>&1 \
+    && ok "Receipts is in Samson Trash, whole" || bad "Receipts in Samson Trash"
+[[ $(stat -c %a "$SAMSON_HOT_DIR/trash") == 700 ]] && ok "Samson Trash is private (700)" || bad "Samson Trash 700"
+expect "originals trash: listed" S originals trash
+has "from $SAMSON_HOT_DIR/seal-done/Receipts" "where it came from"
+expect "put-back Receipts" S originals put-back Receipts
+[[ -f "$SAMSON_HOT_DIR/seal-done/Receipts/gas.pdf" ]] && ok "back in seal-done" || bad "back in seal-done"
 expect "clean --yes" S originals clean --yes
-has "1 original(s) to the Trash" "one to the Trash"
-[[ ! -e "$SAMSON_HOT_DIR/seal-done/Receipts" && -f "$XDG_DATA_HOME/Trash/files/Receipts/2026/hardware store.pdf" ]] \
-    && ok "Receipts is in the Trash, whole (Files can put it back)" || bad "Receipts in the Trash"
+has "1 original(s) to Samson Trash" "clean moves it again"
+expect "delete without --yes: a look only" S originals delete Receipts
+has "would delete for good  Receipts" "says what it would do"
+ls "$SAMSON_HOT_DIR"/trash/*/Receipts >/dev/null 2>&1 && ok "a look deletes nothing" || bad "a look deleted"
+expect "delete Receipts --yes" S originals delete Receipts --yes
+! ls "$SAMSON_HOT_DIR"/trash/*/Receipts >/dev/null 2>&1 && ok "deleted for good" || bad "deleted for good"
+expect "empty --yes: nothing left" S originals empty --yes
+has "0 deleted for good" "nothing left to empty"
 ls "$SAMSON_HOT_DIR"/sealed/Receipts*.smsn >/dev/null 2>&1 && ok "the sealed file stays" || bad "the sealed file stays"
 expect "revised: nothing yet" S originals revised
 has "^0 changed since sealed" "nothing changed"

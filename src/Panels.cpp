@@ -22,37 +22,47 @@ PanelHandle::PanelHandle(std::string_view name, Side side, Gtk::Revealer& panel,
     set_cursor(Gdk::Cursor::create("col-resize"));
     set_tooltip_text(side == Side::Left ? "Drag to size the sidebar (Ctrl+Shift+B)"
                                         : "Drag to size the info panel (Ctrl+Shift+I)");
-    // The handle moves as its panel grows, so GTK's offsets (in the
-    // handle's own coordinates) would undercount; measure in the window's.
+    add_drag(*this, false);
+}
+
+void PanelHandle::add_drag(Gtk::Widget& w, bool click_toggles) {
+    // The handle (and the tab) move as the panel grows, so GTK's offsets (in
+    // the widget's own coordinates) would undercount; measure in the body's.
     auto drag = Gtk::GestureDrag::create();
-    auto in_window = [this](Gtk::GestureDrag& g) {
+    auto in_window = [this, &w](Gtk::GestureDrag& g) {
         double sx = 0, sy = 0, ox = 0, oy = 0, wx = 0, wy = 0;
         g.get_start_point(sx, sy);
         g.get_offset(ox, oy);
-        if (auto* body = get_parent()) translate_coordinates(*body, sx + ox, sy + oy, wx, wy);   // the body does not move
+        if (auto* body = get_parent()) w.translate_coordinates(*body, sx + ox, sy + oy, wx, wy);   // the body does not move
         return wx;
     };
     drag->signal_drag_begin().connect([this, d = drag.get(), in_window](double, double) {
         m_w0 = m_width;
         m_open0 = open();
+        m_moved = false;
         m_x0 = in_window(*d);
     });
     drag->signal_drag_update().connect([this, dg = drag.get(), in_window](double, double) {
         const double dx = in_window(*dg) - m_x0;
         const int d = static_cast<int>(m_side == Side::Left ? dx : -dx);
+        if (std::abs(d) < 4 && !m_moved) return;                         // a click, not a drag (yet)
+        m_moved = true;
         if (m_open0) {
-            const int w = m_w0 + d;
-            if (w < m_min - 60) { if (open()) set_open(false); }        // dragged shut
-            else { if (!open()) set_open(true); set_width(w); }
+            const int nw = m_w0 + d;
+            if (nw < m_min - 60) { if (open()) set_open(false); }       // dragged shut
+            else { if (!open()) set_open(true); set_width(nw); }
         } else if (d > 24 && !open()) {                                  // pulled out
             set_open(true);
         }
     });
-    drag->signal_drag_end().connect([this](double dx, double dy) {
-        if (!m_open0 && std::abs(dx) < 3 && std::abs(dy) < 3) set_open(true);   // a click on a hidden edge
-        if (changed) changed();
+    drag->signal_drag_end().connect([this, click_toggles](double, double) {
+        // Judged in the body's coordinates (m_moved): the tab rides the panel's
+        // edge, so in its OWN coordinates a real drag looks like no move at all.
+        const bool click = !m_moved;
+        if (click && (click_toggles || !m_open0)) set_open(!m_open0);   // the tab toggles; a hidden edge opens
+        else if (changed) changed();
     });
-    add_controller(drag);
+    w.add_controller(drag);
 }
 
 void PanelHandle::set_width(int w) {
@@ -88,7 +98,7 @@ InfoPanel::InfoPanel()
     m_close.set_tooltip_text("Hide the info panel (Ctrl+Shift+I)");
     m_close.signal_clicked().connect([this] { if (close) close(); });
     top->append(m_title);
-    top->append(m_close);
+    m_close.set_visible(false);   // s014 (Scott): no X -- the pull tab, Ctrl+Shift+I or the title-bar toggle close it
     append(*top);
     m_body.set_margin_start(16);
     m_body.set_margin_end(16);

@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "TrashPage.hpp"
 #include "PaperKeyDialog.hpp"
 #include "KeysHelp.hpp"
 #include "KeyGuide.hpp"
@@ -79,6 +80,7 @@ void Shell::build_ui() {
     build_keys_page();   // zone
     build_catalog_page(); // zone (M8; s013: under Library in the sidebar)
     build_health_page();  // zone (s013, M9 CP4: under Library, after Catalog)
+    build_trash_page();   // zone (s014, M10 CP3a: under Library, after Health)
     bind_actions();      // bindings
     watch_screen_lock(); // bindings
     load_keys();         // helper

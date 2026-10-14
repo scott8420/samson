@@ -58,6 +58,7 @@ class ArchivePage;
 class RestorePage;
 class CatalogPage;
 class HealthPage;
+class TrashPage;
 class ContainersPage;
 class PaperKeyDialog;
 class KeysHelp;
@@ -91,6 +92,7 @@ private:
     void build_restore_page();                   // category: zone: Check & Restore (RestorePage)
     void build_containers_page();                // category: zone: Containers (ContainersPage, M5)
     void build_catalog_page();                   // category: zone: Catalog (CatalogPage, M8)
+    void build_trash_page();                     // category: zone: Samson Trash (s014, M10 CP3a)
     void build_health_page();                    // category: zone: Health (HealthPage, M9 CP4)
     void watch_screen_lock();                    // category: bindings: lock containers when the screen locks
     Glib::RefPtr<Gio::Menu> build_menu();        // category: zone: hamburger model
@@ -175,6 +177,10 @@ private:
     Sidebar               m_side;
     Gtk::Revealer         m_side_rev;
     widgets::Stack        m_stack;
+    widgets::Box            m_info_tab{"shell.info.tab"};   // s014: the pull tab (as Scott's Sudoku) -- IS the info panel's handle
+    Gtk::Label              m_info_tab_glyph;
+    sigc::connection        m_tab_fade;                     // the tab's "lit" ends a moment after the pointer leaves
+    void tab_hover(bool in);
     widgets::ScrolledWindow m_pages;            // the stack; scrolls sideways rather than grow the window
     InfoPanel             m_info;
     Gtk::Revealer         m_info_rev;
@@ -269,6 +275,7 @@ private:
     std::unique_ptr<ContainersPage>  m_containers;
     std::unique_ptr<CatalogPage>     m_catalog;
     std::unique_ptr<HealthPage>      m_health;
+    std::unique_ptr<TrashPage>       m_trash;     // s014 (M10 CP3a): Samson Trash
     unsigned                         m_screen_sub = 0;     // org.gnome.ScreenSaver ActiveChanged
     bool                             m_leave_open = false; // quit chosen with a container that would not lock
 };

@@ -88,7 +88,7 @@ struct Args {
 
 Args parse(int argc, char** argv) {
     static const std::set<std::string> with_value = {"--keyring", "--module", "--serial", "--label", "-o",
-                                                     "--outbox", "--part-size", "--size", "--for"};
+                                                     "--outbox", "--part-size", "--size", "--for", "--older"};
     Args a;
     for (int i = 1; i < argc; ++i) {
         std::string s = argv[i];
@@ -1013,6 +1013,8 @@ int catalog_search(Ctx& c, const Args& a, bool list) {
 // s013 (M9 Health): check what the catalog knows of -- all, or the items a
 // search finds. --deep: a YubiKey (or --recovery) reads each through. Each
 // result is recorded in the catalog (sealed, no PIN). Exit 1 on a problem.
+void auto_trash_after_deep(Ctx& c, const Args& a, const std::set<std::string>& checked);   // below, with the originals
+
 int catalog_check(Ctx& c, const Args& a) {
     const auto p = cat::default_paths();
     const auto k = cat::load_key(p);
@@ -1042,6 +1044,11 @@ int catalog_check(Ctx& c, const Args& a) {
         std::cout << (r.ok ? "ok      " : "PROBLEM ") << e.name << "  -- " << r.note << "\n";
         if (const auto why = cat::record_check(p, r, c.ring.recipients()); !why.empty())
             std::cout << "note    not recorded in the catalog: " << why << "\n";
+    }
+    if (deep && ok) {   // s014 CP3a: passed -> the gate -> Samson Trash
+        std::set<std::string> checked;
+        for (const auto& e : items) checked.insert(e.sealed);
+        auto_trash_after_deep(c, a, checked);
     }
     std::cout << (deep ? "deep" : "quick") << " check: " << ok << " ok, " << bad << (bad == 1 ? " problem" : " problems") << "\n";
     return bad ? 1 : 0;
@@ -1149,21 +1156,99 @@ int originals_review(Ctx& c, const Args& a) {
     }
     std::cout << ready << " ready (" << human(bytes) << "), " << waiting << " waiting"
               << (home ? "" : "   -- no second home: samson-cli originals home DIR") << "\n";
-    if (ready) std::cout << "next    samson-cli originals clean --yes   (to the Trash -- Files can put them back)\n";
+    if (ready) std::cout << "next    samson-cli originals clean --yes   (to Samson Trash -- put-back brings one back)\n";
     return 0;
 }
 
 int originals_clean(Ctx& c, const Args& a) {
     if (!a.flag("--yes")) {
-        std::cout << "(a look only -- add --yes to move the ready ones to the Trash)\n";
+        std::cout << "(a look only -- add --yes to move the ready ones to Samson Trash)\n";
         return originals_review(c, a);
     }
     std::map<std::string, cat::Check> deep;
     const auto items = originals_items(c, a, deep);
     const auto r = org::clean(items, deep, org::second_home());
     for (const auto& p : r.problems) std::cout << "kept    " << p << "\n";
-    std::cout << r.trashed << " original(s) to the Trash (" << human(r.bytes) << "), " << r.refused << " kept\n";
+    std::cout << r.trashed << " original(s) to Samson Trash (" << human(r.bytes) << "), " << r.refused << " kept\n";
     return 0;
+}
+
+// s014 CP3a: Samson Trash.
+std::vector<org::TrashItem> trash_pick(const Args& a, std::size_t from) {
+    const auto all = org::trash_list();
+    std::vector<org::TrashItem> out;
+    for (std::size_t i = from; i < a.pos.size(); ++i) {
+        bool hit = false;
+        for (const auto& t : all)
+            if (t.name == a.pos[i] || t.slot.filename().string() == a.pos[i]) { out.push_back(t); hit = true; }
+        if (!hit) throw std::runtime_error("nothing in Samson Trash called " + a.pos[i]);
+    }
+    return out;
+}
+
+int originals_trash() {
+    const auto all = org::trash_list();
+    std::uint64_t bytes = 0;
+    for (const auto& t : all) {
+        bytes += t.bytes;
+        std::cout << t.name << "  " << human(t.bytes) << "  moved " << when(t.moved_at) << "\n    from " << t.from << "\n";
+    }
+    std::cout << all.size() << " in Samson Trash (" << human(bytes) << ")  -- " << org::trash_dir().string() << "\n";
+    return 0;
+}
+
+int originals_put_back(const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("originals put-back NAME...");
+    int bad = 0;
+    for (const auto& t : trash_pick(a, 2)) {
+        const auto why = org::put_back(t);
+        std::cout << (why.empty() ? "back    " : "kept    ") << t.name << (why.empty() ? "  -> " + t.from : "  -- " + why) << "\n";
+        bad += !why.empty();
+    }
+    return bad ? 1 : 0;
+}
+
+int originals_delete(const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("originals delete NAME... --yes");
+    const auto ts = trash_pick(a, 2);
+    if (!a.flag("--yes")) {
+        for (const auto& t : ts) std::cout << "would delete for good  " << t.name << "  (" << human(t.bytes) << ")\n";
+        std::cout << "(a look only -- add --yes to delete for good; it cannot be undone)\n";
+        return 0;
+    }
+    int bad = 0;
+    for (const auto& t : ts) {
+        const auto why = org::delete_forever(t);
+        std::cout << (why.empty() ? "deleted " : "kept    ") << t.name << (why.empty() ? "" : "  -- " + why) << "\n";
+        bad += !why.empty();
+    }
+    return bad ? 1 : 0;
+}
+
+int originals_empty(const Args& a) {
+    const int days = a.flag("--older") ? std::atoi(a.get("--older").c_str()) : 0;
+    if (!a.flag("--yes")) {
+        std::cout << "(a look only -- add --yes to empty Samson Trash" << (days ? " of what is older than " + std::to_string(days) + " days" : "")
+                  << "; it cannot be undone)\n";
+        return originals_trash();
+    }
+    const auto r = org::empty_trash(days);
+    for (const auto& p : r.problems) std::cout << "kept    " << p << "\n";
+    std::cout << r.removed << " deleted for good (" << human(r.bytes) << ")\n";
+    return r.problems.empty() ? 0 : 1;
+}
+
+// After a passing deep check (Preferences: originals go by themselves):
+// the gate again, then Samson Trash. Prints what it did.
+void auto_trash_after_deep(Ctx& c, const Args& a, const std::set<std::string>& checked) {
+    if (!samson::prefs::load().auto_trash) return;
+    std::map<std::string, cat::Check> deep;
+    std::vector<cat::Entry> items;
+    for (auto& e : originals_items(c, a, deep))
+        if (checked.count(e.sealed)) items.push_back(std::move(e));
+    const auto r = org::clean(items, deep, org::second_home());
+    if (r.trashed) std::cout << "note    " << r.trashed << " original(s) passed every check -> Samson Trash (" << human(r.bytes)
+                             << ")  -- samson-cli originals trash\n";
 }
 
 int originals_revised(Ctx& c, const Args& a) {
@@ -1227,6 +1312,7 @@ int usage() {
         "samson-cli catalog check [--deep] [WORD...]   (s013: Health -- no key; --deep reads through with a YubiKey)\n"
         "samson-cli settings [get KEY | path]   (s014: Preferences, as the window saved them)\n"
         "samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised   (s014, M10)\n"
+        "samson-cli originals trash | put-back NAME... | delete NAME... [--yes] | empty [--older DAYS] [--yes]   (Samson Trash)\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -1293,6 +1379,10 @@ int main(int argc, char** argv) {
             if (sub == "mirror") return originals_mirror(a);
             if (sub == "clean") return originals_clean(c, a);
             if (sub == "revised") return originals_revised(c, a);
+            if (sub == "trash") return originals_trash();
+            if (sub == "put-back") return originals_put_back(a);
+            if (sub == "delete") return originals_delete(a);
+            if (sub == "empty") return originals_empty(a);
             return usage();
         }
         if (cmd == "container") {

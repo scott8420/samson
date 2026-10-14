@@ -52,7 +52,7 @@ click 770 150
 chk "and back on" has prove_window_seals true
 
 echo "-- Appearance: Style -> Dark, live --"
-click 60 231; shot 04-appearance
+click 60 269; shot 04-appearance        # s014 CP3a: Originals sits above it now
 click 727 149 1; xdotool key Down Down Return; sleep 1.2; shot 05-dark
 chk "style dark in settings.json" has style '"dark"'
 dark=$(lum 05-dark 950 400)

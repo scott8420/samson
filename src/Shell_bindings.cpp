@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "TrashPage.hpp"
 #include "prefs/Settings.hpp"
 #include "CatalogPage.hpp"
 #include "HealthPage.hpp"
@@ -37,7 +38,7 @@ void Shell::bind_actions() {  // bindings
     // s013 (M9): the panels (Ctrl+Shift+B / I, as Folio) and the pages (Ctrl+1..6).
     add_action("toggle-sidebar", [this] { set_panel(true, !m_lhandle->open()); });
     add_action("toggle-info", [this] { set_panel(false, !m_rhandle->open()); });
-    for (const char* p : {"files", "containers", "archive", "restore", "keys", "catalog", "health"})
+    for (const char* p : {"files", "containers", "archive", "restore", "keys", "catalog", "health", "trash"})
         add_action(std::string("page-") + p, [this, p] { on_side_pick(p, ""); });
 
     // X and Quit both come here. Closing ENDS Samson (App deletes the window
@@ -70,6 +71,7 @@ void Shell::bind_actions() {  // bindings
         // s012: the catalog -- a lease held, new seals taken in.
         if (m_catalog && m_stack.get_visible_child() == m_catalog.get() && !m_runner.running()) m_catalog->shown();
         if (m_health && m_stack.get_visible_child() == m_health.get() && !m_runner.running()) m_health->shown();
+        if (m_trash && m_stack.get_visible_child() == m_trash.get()) m_trash->shown();
     });
     // Back to the window from elsewhere (a terminal, GNOME bringing the
     // running copy forward): the same.

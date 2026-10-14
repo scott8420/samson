@@ -27,6 +27,9 @@ public:
     bool open() const { return m_panel.get_reveal_child(); }
     void set_open(bool on);
     std::function<void()> changed;         // opened, closed or resized (save the prefs)
+    // s014: the same drag on another widget (the info panel's pull tab):
+    // drag sizes, drag nearly shut closes; a CLICK toggles (open or shut).
+    void add_drag(Gtk::Widget& w, bool click_toggles);
 
 private:
     Side           m_side;
@@ -35,7 +38,8 @@ private:
     int            m_width = 0;
     int            m_w0 = 0;
     bool           m_open0 = false;
-    double         m_x0 = 0;          // the drag's start, in the window's coordinates
+    double         m_x0 = 0;
+    bool           m_moved = false;   // this drag has moved (a click if not)          // the drag's start, in the window's coordinates
 };
 
 // The info panel: what the page says about what is picked (InfoView) --

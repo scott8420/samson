@@ -128,7 +128,19 @@ std::string sheet() {
         ".panel-handle.right { border-right: 1px solid alpha(black, 0.22); }"
         ".panel-handle.left.shut  { border-left: none; }"
         ".panel-handle.right.shut { border-right: none; }"
-        ".panel-handle:hover { background-color: alpha(" + a + ", 0.45); }";
+        // s014 (Scott, 15:57): only the LEFT edge lights; the right edge's
+        // handle is the pull tab -- pointing at the edge lights the tab.
+        ".panel-handle.left:hover { background-color: alpha(" + a + ", 0.45); }"
+        // The info panel's pull tab (Scott's Sudoku drawer tab), and its
+        // handle: shut, it waits unseen until the pointer finds the edge or
+        // the tab; open, it always shows (quiet), lit in the accent when
+        // pointed at. "lit" is shared by the edge and the tab (no flicker).
+        ".pull-tab { min-width: 20px; min-height: 160px; padding: 0; font-size: 16px;"
+        "            border-radius: 10px 0 0 10px; border: 1px solid alpha(currentColor, 0.22); border-right: none;"
+        "            background-color: alpha(currentColor, 0.08); color: alpha(currentColor, 0.65);"
+        "            box-shadow: -2px 0 8px alpha(black, 0.18); opacity: 0; transition: opacity 160ms ease; }"
+        ".pull-tab.open { opacity: 1; }"
+        ".pull-tab.lit { opacity: 1; background-color: " + a + "; color: white; border-color: " + a + "; }";
 }
 
 void load() {

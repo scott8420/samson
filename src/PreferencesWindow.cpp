@@ -228,6 +228,34 @@ PreferencesWindow::PreferencesWindow(Gtk::Window& parent, Host host) : m_host(st
         row(*g2, "Due for a check after (days)", "not checked this long -> amber", *due);
     }
 
+    // ── Originals (s014, M10 CP3a) ───────────────────────────────────────────
+    {
+        auto* p = page("originals", "Originals", "user-trash-symbolic");
+        auto* g = group(*p, "After every check passes",
+                        "An original goes only when it is unchanged since it was sealed, a Deep Check passed, and the "
+                        "second home holds a copy of the sealed file.");
+        auto* au = Gtk::make_managed<Gtk::Switch>();
+        au->set_valign(Gtk::Align::CENTER);
+        au->set_name("prefs.auto_trash");
+        au->property_active().signal_changed().connect(
+            [this, au] { if (!m_loading) save([&](Settings& s) { s.auto_trash = au->get_active(); }); });
+        m_refresh.push_back([this, au] { au->set_active(m_s.auto_trash); });
+        row(*g, "Move it to Samson Trash by itself", "right after a Deep Check passes (off: samson-cli originals clean)", *au);
+        auto* days = Gtk::make_managed<Gtk::SpinButton>(Gtk::Adjustment::create(0, 0, 3650, 1, 30));
+        days->set_valign(Gtk::Align::CENTER);
+        days->signal_value_changed().connect(
+            [this, days] { if (!m_loading) save([&](Settings& s) { s.empty_trash_days = days->get_value_as_int(); }, true); });
+        m_refresh.push_back([this, days] { days->set_value(m_s.empty_trash_days); });
+        row(*g, "Empty Samson Trash after (days)", "0 = never -- only when you say so", *days);
+        auto* g2 = group(*p, "The second home");
+        auto* mir = Gtk::make_managed<Gtk::Switch>();
+        mir->set_valign(Gtk::Align::CENTER);
+        mir->property_active().signal_changed().connect(
+            [this, mir] { if (!m_loading) save([&](Settings& s) { s.mirror_after_seal = mir->get_active(); }); });
+        m_refresh.push_back([this, mir] { mir->set_active(m_s.mirror_after_seal); });
+        row(*g2, "Copy each new seal there", "after a hot-folder or right-click seal, when the second home is plugged in", *mir);
+    }
+
     // ── Appearance ───────────────────────────────────────────────────────────
     {
         auto* p = page("appearance", "Appearance", "applications-graphics-symbolic");

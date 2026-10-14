@@ -23,6 +23,7 @@
 #include "Bus.hpp"
 #include "hot/Hot.hpp"
 #include "prefs/Settings.hpp"
+#include "originals/Originals.hpp"
 #include "vault/Error.hpp"
 #include "vault/Keyring.hpp"
 #include "vault/Seal.hpp"
@@ -46,6 +47,7 @@ namespace fs = std::filesystem;
 namespace v = samson::vault;
 namespace hot = samson::hot;
 namespace prefs = samson::prefs;
+namespace originals = samson::originals;
 
 namespace {
 
@@ -156,6 +158,33 @@ struct Daemon {
         bus->set_hot(s);
     }
 
+    // s014 (M10 CP3a), Preferences -> Originals. Counts only in the journal.
+    std::time_t last_housekeeping = 0;
+    void housekeeping() {
+        const std::time_t now = std::time(nullptr);
+        if (now - last_housekeeping < 3600) return;
+        last_housekeeping = now;
+        const auto st = prefs::load();
+        if (st.empty_trash_days <= 0) return;
+        const auto r = originals::empty_trash(st.empty_trash_days, paths);
+        if (r.removed || !r.problems.empty())
+            log("Samson Trash: " + std::to_string(r.removed) + " older than " + std::to_string(st.empty_trash_days) +
+                " days deleted for good" + (r.problems.empty() ? "" : ", " + std::to_string(r.problems.size()) + " could not be"));
+    }
+    void mirror_after(const prefs::Settings& st) {
+        if (!st.mirror_after_seal) return;
+        const auto home = originals::second_home();
+        std::error_code ec;
+        if (!home || !fs::is_directory(*home, ec)) { log("second home: not there -- not copied"); return; }
+        try {
+            const auto m = originals::mirror(*home, false, paths);
+            log("second home: " + std::to_string(m.copied) + " copied" +
+                (m.problems.empty() ? "" : ", " + std::to_string(m.problems.size()) + " could not be"));
+        } catch (const std::exception&) {
+            log("second home: could not copy");   // no paths in the journal
+        }
+    }
+
     void batch() {
         // s014: Preferences, read each round -- a change needs no restart
         // (the Samson folder itself does: the window restarts samsond).
@@ -219,6 +248,7 @@ struct Daemon {
             const std::time_t now = std::time(nullptr);
             std::strftime(hm, sizeof hm, "%H:%M", std::localtime(&now));
             last_seal = hot::items_word(nfiles, nfolders) + " at " + hm;
+            mirror_after(st);   // Preferences -> Originals: copy each new seal to the second home
         }
         if (!bad.empty()) {
             failures += static_cast<int>(bad.size());
@@ -264,6 +294,7 @@ int main(int argc, char** argv) {
     if (once) {
         d.settle = std::chrono::milliseconds(0);
         d.settle_fixed = true;
+        d.housekeeping();
         d.batch();
         if (d.blocked) return 3;
         return d.failures ? 1 : 0;
@@ -312,6 +343,7 @@ int main(int argc, char** argv) {
             if (new_dir) add_watches(fd, d.paths.seal);
             if (any) dirty = true;
         }
+        d.housekeeping();   // s014 CP3a: Samson Trash's age limit (at most hourly)
         if (!dirty && !d.watcher.pending() && !d.blocked) { d.publish(); continue; }
         dirty = false;
         d.batch();

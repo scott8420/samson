@@ -2,7 +2,7 @@
 //   The gate (kept original unchanged + a Deep Check after the seal + a
 //   byte-identical copy in the second home), the second home (refused
 //   inside ~/Samson), mirror (new / same / bit rot repaired / nothing
-//   deleted there), clean (to the Trash -- never a delete; refused items
+//   deleted there), clean (to Samson Trash -- never a delete; refused items
 //   stay), revised files (a file edited at its From place; a folder grown).
 //
 //   ./build/samson_originals_selftest
@@ -62,7 +62,10 @@ int main() {
     const h::Paths HP = h::paths_at(T / "home/Samson");
     h::ensure(HP);
     const c::Paths CP = c::default_paths();
-    const fs::path Trash = T / "home/.local/share/Trash/files";
+    auto in_trash = [&](const std::string& name) {
+        for (const auto& t : o::trash_list(HP)) if (t.name == name && fs::exists(t.what)) return t;
+        return o::TrashItem{};
+    };
 
     auto ka = v::SoftwareKey::generate(), kb = v::SoftwareKey::generate(), kr = v::SoftwareKey::generate();
     const std::vector<v::Recipient> rs = {{v::KeyKind::Piv, ka->public_key(), "5C NFC"},
@@ -193,9 +196,10 @@ int main() {
     std::cout << "clean\n";
     {
         const auto res = o::clean(items, deep, home, HP);
-        check("the failed one refused, the folder to the Trash", res.trashed == 1 && res.refused == 1,
+        check("the failed one refused, the folder to Samson Trash", res.trashed == 1 && res.refused == 1,
               std::to_string(res.trashed) + " / " + std::to_string(res.refused));
-        check("the folder is in the Trash, whole", fs::exists(Trash / rd.kept.filename() / "2025/w2.pdf"));
+        check("the folder is in Samson Trash, whole", fs::exists(in_trash(rd.kept.filename()).what / "2025/w2.pdf"));
+        check("Samson Trash is private (0700)", (fs::status(o::trash_dir(HP)).permissions() & fs::perms::others_all) == fs::perms::none);
         check("the refused file is still kept", fs::exists(rf.kept));
         check("the .smsn files are untouched", fs::exists(rf.out) && fs::exists(rd.out));
         check("the second home is untouched", count_in(B) == 2);
@@ -205,13 +209,48 @@ int main() {
         c::record_check(CP, r, rs);
         items = load(deep);
         const auto res2 = o::clean(items, deep, home, HP);
-        check("then the file goes to the Trash", res2.trashed == 1 && res2.refused == 0 && !fs::exists(rf.kept) &&
-                                                     fs::exists(Trash / rf.kept.filename()));
+        check("then the file goes to Samson Trash", res2.trashed == 1 && res2.refused == 0 && !fs::exists(rf.kept) &&
+                                                       !in_trash(rf.kept.filename()).name.empty());
         const auto res3 = o::clean(items, deep, home, HP);
         check("nothing left: nothing done", res3.trashed == 0 && res3.refused == 0);
         bool gone = false;
         for (const auto& rv : o::review(items, deep, home, HP)) gone = gone || rv.verdict == o::Verdict::Gone;
         check("review says already removed", gone);
+    }
+
+    std::cout << "Samson Trash: put back, delete for good, empty\n";
+    {
+        auto list = o::trash_list(HP);
+        check("two in Samson Trash, newest first, with where they came from",
+              list.size() == 2 && list[0].name == rf.kept.filename() && list[0].from == rf.kept.string() &&
+                  list[1].from == rd.kept.string() && list[0].bytes > 0 && !list[0].moved_at.empty(),
+              std::to_string(list.size()));
+        check("put back: the file is in seal-done again", o::put_back(list[0], HP).empty() && fs::exists(rf.kept) &&
+                                                             o::trash_list(HP).size() == 1);
+        bool ready = false;
+        for (const auto& rv : o::review(items, deep, home, HP)) ready = ready || (rv.verdict == o::Verdict::Ready && rv.item.kind == "file");
+        check("put back, unchanged: the gate passes again", ready);
+        // Back into the trash, then a put back onto a taken place is refused.
+        o::clean(items, deep, home, HP);
+        put(rf.kept, "something else now");
+        const auto t = in_trash(rf.kept.filename());
+        check("put back refused when something is there now", !o::put_back(t, HP).empty() && fs::exists(t.what));
+        fs::remove(rf.kept);
+        check("delete for good: gone, the slot too", o::delete_forever(t, HP).empty() && !fs::exists(t.slot));
+        o::TrashItem outside;
+        outside.slot = rf.out.parent_path();
+        outside.name = "x";
+        check("delete for good refuses anything outside Samson Trash", !o::delete_forever(outside, HP).empty() && fs::exists(rf.out));
+        auto er = o::empty_trash(30, HP);
+        check("empty older than 30 days: nothing that young", er.removed == 0 && o::trash_list(HP).size() == 1);
+        // Age one by hand: moved 40 days ago.
+        {
+            auto l = o::trash_list(HP);
+            std::ofstream(l[0].slot / "item.json") << R"({"name": ")" + l[0].name + R"(", "moved_at": "2000-01-01T00:00:00Z", "bytes": 5})";
+        }
+        er = o::empty_trash(30, HP);
+        check("empty older than 30 days: the old one goes", er.removed == 1 && o::trash_list(HP).empty());
+        check(".smsn files untouched by all of it", fs::exists(rf.out) && fs::exists(rd.out));
     }
 
     std::cout << "a drive that is not plugged in\n";

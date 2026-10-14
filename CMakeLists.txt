@@ -175,7 +175,7 @@ target_link_libraries(samson_originals_selftest PRIVATE samson_originals)
 # s011 (M7): daemon/Bus.cpp -- the GNOME tile's D-Bus face (status, Lock).
 add_executable(samsond daemon/samsond.cpp daemon/Bus.cpp)
 target_include_directories(samsond PRIVATE ${GIO_INCLUDE_DIRS})
-target_link_libraries(samsond PRIVATE samson_hot samson_container samson_catalog ${GIO_LINK_LIBRARIES})
+target_link_libraries(samsond PRIVATE samson_hot samson_container samson_catalog samson_originals ${GIO_LINK_LIBRARIES})
 target_compile_options(samsond PRIVATE -Wall -Wextra)
 
 # samson-cli -- every feature without the GUI; the recovery path of last resort.
@@ -231,6 +231,7 @@ add_executable(samson
     src/RestorePage.cpp
     src/CatalogPage.cpp
     src/HealthPage.cpp
+    src/TrashPage.cpp
     # s007: Containers (M5) -- LUKS2 disks in a file, opened with the YubiKey.
     src/ContainersPage.cpp
     src/BrowseWindow.cpp

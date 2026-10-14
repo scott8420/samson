@@ -1,16 +1,17 @@
 #include "originals/Originals.hpp"
 #include "prefs/Settings.hpp"
+#include "catalog/Health.hpp"
 #include "vault/Bytes.hpp"
 #include "vault/Crypto.hpp"
 
 #include "json.hpp"
 
-#include <gio/gio.h>
 
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -349,21 +350,115 @@ CleanResult clean(const std::vector<catalog::Entry>& items, const std::map<std::
             c.problems.push_back(e.name + ": " + words(r.verdict) + (r.why.empty() ? "" : " (" + r.why + ")"));
             continue;
         }
-        GFile* f = g_file_new_for_path(e.kept.c_str());
-        GError* err = nullptr;
-        const bool ok = g_file_trash(f, nullptr, &err);
-        g_object_unref(f);
-        if (!ok) {
+        if (const auto why = to_trash(e.kept, e, r.bytes, hp); !why.empty()) {
             ++c.refused;
-            c.problems.push_back(e.name + ": the Trash said no (" + std::string(err ? err->message : "?") +
-                                 ") -- nothing was deleted");
-            if (err) g_error_free(err);
+            c.problems.push_back(e.name + ": not moved to Samson Trash (" + why + ") -- nothing was deleted");
             continue;
         }
         ++c.trashed;
         c.bytes += r.bytes;
     }
     return c;
+}
+
+// ── Samson Trash ────────────────────────────────────────────────────────────
+fs::path trash_dir(const hot::Paths& hp) { return hp.root / "trash"; }
+
+std::vector<TrashItem> trash_list(const hot::Paths& hp) {
+    std::vector<TrashItem> out;
+    std::error_code ec;
+    for (const auto& d : fs::directory_iterator(trash_dir(hp), ec)) {
+        if (!d.is_directory()) continue;
+        TrashItem t;
+        t.slot = d.path();
+        try {
+            std::ifstream in(d.path() / "item.json");
+            const auto j = json::parse(in);
+            t.name = j.value("name", "");
+            t.from = j.value("from", "");
+            t.moved_at = j.value("moved_at", "");
+            t.sealed = j.value("sealed", "");
+            t.id = j.value("id", "");
+            t.bytes = j.value("bytes", std::uint64_t{0});
+        } catch (...) {}
+        if (t.name.empty()) {   // no readable item.json: whatever is inside
+            for (const auto& f : fs::directory_iterator(d.path(), ec))
+                if (f.path().filename() != "item.json") { t.name = f.path().filename().string(); break; }
+        }
+        if (t.name.empty()) continue;
+        t.what = t.slot / t.name;
+        out.push_back(std::move(t));
+    }
+    std::sort(out.begin(), out.end(), [](const TrashItem& a, const TrashItem& b) {
+        return a.slot.filename() > b.slot.filename();   // the name starts with when: newest first
+    });
+    return out;
+}
+
+std::string to_trash(const fs::path& original, const catalog::Entry& e, std::uint64_t bytes, const hot::Paths& hp) {
+    std::error_code ec;
+    if (!fs::exists(fs::symlink_status(original, ec))) return "it is not there";
+    char stamp[48];
+    struct timespec ts{};
+    ::clock_gettime(CLOCK_REALTIME, &ts);
+    const std::time_t now = ts.tv_sec;
+    const auto n = std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::gmtime(&now));
+    std::snprintf(stamp + n, sizeof stamp - n, ".%09ld", static_cast<long>(ts.tv_nsec));   // two in one second keep their order
+    const fs::path slot = trash_dir(hp) / (std::string(stamp) + "-" + catalog::new_id().substr(0, 8));
+    fs::create_directories(slot, ec);
+    if (ec) return "cannot make " + slot.string() + ": " + ec.message();
+    ::chmod(trash_dir(hp).c_str(), 0700);
+    const std::string name = original.filename().string();
+    {
+        std::ofstream o(slot / "item.json");
+        o << json{{"name", name}, {"from", original.string()}, {"moved_at", catalog::now_iso()}, {"bytes", bytes},
+                  {"sealed", e.sealed}, {"id", e.id}}.dump(2) << "\n";
+        if (!o) { fs::remove_all(slot, ec); return "cannot write item.json"; }
+    }
+    if (::rename(original.c_str(), (slot / name).c_str()) != 0) {
+        const int err = errno;
+        fs::remove_all(slot, ec);
+        return err == EXDEV ? std::string("the trash is on another drive") : std::string(std::strerror(err));
+    }
+    fsync_path(slot, O_RDONLY | O_DIRECTORY);
+    return "";
+}
+
+std::string put_back(const TrashItem& t, const hot::Paths& hp) {
+    std::error_code ec;
+    if (!under(t.slot, trash_dir(hp))) return "not in Samson Trash";
+    const fs::path to = t.from.empty() ? hp.done / t.name : fs::path(t.from);
+    if (fs::exists(fs::symlink_status(to, ec))) return "something is already at " + to.string();
+    fs::create_directories(to.parent_path(), ec);
+    if (::rename(t.what.c_str(), to.c_str()) != 0) return std::strerror(errno);
+    fs::remove_all(t.slot, ec);
+    return "";
+}
+
+std::string delete_forever(const TrashItem& t, const hot::Paths& hp) {
+    std::error_code ec;
+    if (!under(t.slot, trash_dir(hp)) || canon(t.slot) == canon(trash_dir(hp))) return "not in Samson Trash";
+    // Writable first: a read-only folder inside would stop remove_all half way.
+    for (fs::recursive_directory_iterator it(t.slot, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_directory(ec) && !it->is_symlink(ec)) ::chmod(it->path().c_str(), 0700);
+    fs::remove_all(t.slot, ec);
+    if (ec) return ec.message();
+    return "";
+}
+
+EmptyResult empty_trash(int older_than_days, const hot::Paths& hp) {
+    EmptyResult r;
+    const std::time_t now = std::time(nullptr);
+    for (const auto& t : trash_list(hp)) {
+        if (older_than_days > 0) {
+            const std::time_t at = catalog::health::parse_iso(t.moved_at);
+            if (!at || now - at < static_cast<std::time_t>(older_than_days) * 86400) continue;
+        }
+        if (auto why = delete_forever(t, hp); !why.empty()) { r.problems.push_back(t.name + ": " + why); continue; }
+        ++r.removed;
+        r.bytes += t.bytes;
+    }
+    return r;
 }
 
 // ── revised ─────────────────────────────────────────────────────────────────

@@ -2,7 +2,7 @@
 # gui_frame_xvfb.sh -- the window's frame (s013, M9): the sidebar and the
 # info panel -- their keys (Ctrl+Shift+B / I, as Folio), the handle that
 # sizes a panel, drags it shut, and pulls a hidden one out from the edge;
-# the ✕; a folded group; the pages by Ctrl+1..6; all remembered in
+# the pull tab (s014); a folded group; the pages by Ctrl+1..6; all remembered in
 # ~/.config/samson/window.ini across a restart.
 #
 #   tests/gui_frame_xvfb.sh [build-dir]     needs: xvfb, xdotool, imagemagick, dbus-run-session
@@ -60,15 +60,15 @@ drag 7 400 120; shot 07-pulled-out
 quit
 chk "pulled out from the window's left edge" ini sidebar true
 
-echo "-- the info panel: Ctrl+Shift+I, the ✕, the right edge --"
+echo "-- the info panel: Ctrl+Shift+I, the pull tab, the right edge --"
 start
 xdotool key ctrl+shift+i; sleep 0.8; shot 08-info
 quit
 chk "Ctrl+Shift+I opens it (remembered)" ini info true
 start; shot 09-info-restart
-w=$(winw); xdotool mousemove $(( w - 32 )) 84 click 1; sleep 0.8; shot 10-info-closed   # the ✕
+w=$(winw); xdotool key ctrl+shift+i; sleep 0.8; shot 10-info-closed   # s014: no ✕ (Scott) -- the key
 quit
-chk "the ✕ closes it" ini info false
+chk "Ctrl+Shift+I closes it" ini info false
 start
 w=$(winw); drag $(( w - 7 )) 400 $(( w - 100 )); shot 11-info-pulled
 quit
@@ -88,6 +88,28 @@ xdotool mousemove 80 235 click 1; sleep 1; shot 15-beta-picked              # "b
 chk "a pick in the sidebar opens its page" grep -q "page: archive" $W/app.log
 quit
 chk "nothing folded now" ini folded ""
+
+echo "-- s014: the info panel's pull tab IS its handle (Scott's Sudoku tab; 15:57) --"
+lum() { convert "$W/$1.png" -crop 1x1+$2+$3 -colorspace Gray -format "%[fx:int(255*u)]" info:; }
+rm -f $INI
+start; xdotool mousemove 500 300; sleep 0.5; shot 16-tab-quiet
+xdotool mousemove 994 600; sleep 0.6; shot 17-edge-hover          # the EDGE, low down -- not the tab
+q=$(lum 16-tab-quiet 985 330); h=$(lum 17-edge-hover 985 330)
+chk "shut: unseen, and pointing at the edge lights the tab ($q -> $h)" bash -c "(( $q > 200 && $h < 180 ))"
+e=$(lum 17-edge-hover 994 600)
+chk "the edge itself does not light ($e)" bash -c "(( $e > 150 ))"
+xdotool mousemove 985 375; sleep 0.3; xdotool click 1; sleep 0.8
+xdotool mousemove 500 300; sleep 0.8; shot 18-open-unhovered
+o=$(lum 18-open-unhovered 685 330); bg=$(lum 18-open-unhovered 640 330)
+chk "open: the tab shows without the pointer ($o vs page $bg)" bash -c "(( $o + 6 < $bg ))"
+drag 685 375 605; shot 19-tab-dragged
+quit
+w=$(sed -n 's/^info-width=//p' $INI)
+chk "a click pulled it out; dragging the TAB 80 px left widened it (300 -> $w)" bash -c "grep -q '^info=true' $INI && (( $w >= 365 && $w <= 395 ))"
+start
+xdotool mousemove 605 375; sleep 0.4; xdotool click 1; sleep 0.8; shot 20-tab-pushed
+quit
+chk "a click on the tab pushes it back" ini info false
 
 echo "-----------------------------------------------"
 echo "$pass pass / $fail fail   (screenshots in $W)"

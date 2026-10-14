@@ -91,7 +91,7 @@ private:
     bool                    m_running = false;
     bool                    m_run_deep = false;
     std::shared_ptr<std::atomic<bool>> m_stop;
-    struct Tally { std::size_t done = 0, ok = 0, bad = 0, total = 0, unrecorded = 0; std::string last_bad; };
+    struct Tally { std::size_t done = 0, ok = 0, bad = 0, total = 0, unrecorded = 0, trashed = 0; std::uint64_t trashed_bytes = 0; std::string last_bad; };
     std::shared_ptr<Tally>  m_tally;
 };
 

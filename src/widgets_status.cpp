@@ -89,6 +89,7 @@ Card make_card(const std::string& name, Gtk::Widget* tile, const std::string& ti
     auto* nm = Gtk::make_managed<Gtk::Label>();
     nm->set_xalign(0.0f);
     nm->set_ellipsize(Pango::EllipsizeMode::END);
+    nm->set_max_width_chars(18);   // the natural width stays small: two cards fit across; the text still fills the card
     nm->add_css_class("card-title");
     nm->set_markup(title_markup);
     c.body->append(*nm);
@@ -96,6 +97,7 @@ Card make_card(const std::string& name, Gtk::Widget* tile, const std::string& ti
         auto* sl = Gtk::make_managed<Gtk::Label>(sub);
         sl->set_xalign(0.0f);
         sl->set_ellipsize(Pango::EllipsizeMode::START);
+        sl->set_max_width_chars(18);
         sl->add_css_class("dim-label");
         sl->set_tooltip_text(sub);
         c.body->append(*sl);
@@ -115,6 +117,7 @@ Gtk::Label* card_status(Card& c, Dot d, const std::string& text, const char* css
     auto* l = Gtk::make_managed<Gtk::Label>(text);
     l->set_xalign(0.0f);
     l->set_ellipsize(Pango::EllipsizeMode::END);
+    l->set_max_width_chars(18);
     l->set_hexpand(true);
     if (css && *css) l->add_css_class(css);
     line->append(*l);

@@ -142,6 +142,7 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         {"View", "win.page-keys", {"<Ctrl>5"}, "", "Keys"},
         {"View", "win.page-catalog", {"<Ctrl>6"}, "", "Catalog"},
         {"View", "win.page-health", {"<Ctrl>7"}, "", "Health"},
+        {"View", "win.page-trash", {"<Ctrl>8"}, "", "Samson Trash"},
         {"View", "", {}, "Drag a panel's edge", "Resize it; drag it shut, or pull a hidden one out from the window's edge"},
     };
     return kReg;

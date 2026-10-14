@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "TrashPage.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
@@ -6,6 +7,10 @@
 #include "ContainersPage.hpp"
 #include "Log.hpp"
 
+#include <gtkmm/overlay.h>
+#include <glibmm/main.h>
+#include <gdkmm/cursor.h>
+#include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/headerbar.h>
 #include <gtkmm/label.h>
 
@@ -113,10 +118,45 @@ void Shell::build_shell() {  // zone: window, header, panels, sidebar + stack
     m_pages.set_propagate_natural_width(true);
     m_pages.set_hexpand(true);
     m_pages.set_vexpand(true);
-    m_body.append(m_pages);
+    // s014 (Scott: "make the info panel look like a pull tab", after his
+    // Sudoku's drawer tabs): a rounded tab on the page's right edge, halfway
+    // down, quiet until the pointer finds it (CSS only -- .pull-tab); a click
+    // pulls the info panel out or pushes it back. It floats over the page
+    // (an overlay), so it takes no room, and it rides the panel's edge. The
+    // handle beside it still sizes the panel by dragging.
+    auto* over = Gtk::make_managed<Gtk::Overlay>();
+    over->set_child(m_pages);
+    over->set_hexpand(true);
+    over->set_vexpand(true);
+    m_info_tab.add_css_class("pull-tab");
+    m_info_tab.set_halign(Gtk::Align::END);
+    m_info_tab.set_valign(Gtk::Align::CENTER);
+    m_info_tab_glyph.set_hexpand(true);
+    m_info_tab_glyph.set_vexpand(true);
+    m_info_tab.append(m_info_tab_glyph);
+    m_info_tab.set_cursor(Gdk::Cursor::create("col-resize"));
+    // Scott (15:57): the tab IS the handle -- drag it to size the panel, a
+    // click toggles it. The edge strip beside it no longer lights on its own:
+    // pointing at the edge lights the TAB. One "lit" for both, ended a moment
+    // after the pointer leaves either (no flicker crossing from one to the other).
+    m_rhandle->add_drag(m_info_tab, true);
+    for (Gtk::Widget* w : {static_cast<Gtk::Widget*>(&m_info_tab), static_cast<Gtk::Widget*>(m_rhandle.get())}) {
+        auto motion = Gtk::EventControllerMotion::create();
+        motion->signal_enter().connect([this](double, double) { tab_hover(true); });
+        motion->signal_leave().connect([this] { tab_hover(false); });
+        w->add_controller(motion);
+    }
+    over->add_overlay(m_info_tab);
+    m_body.append(*over);
     m_body.append(*m_rhandle);
     m_body.append(m_info_rev);
     set_child(m_body);
+}
+
+void Shell::tab_hover(bool in) {  // helper (s014): the pull tab's shared hover
+    m_tab_fade.disconnect();
+    if (in) { m_info_tab.add_css_class("lit"); return; }
+    m_tab_fade = Glib::signal_timeout().connect([this] { m_info_tab.remove_css_class("lit"); return false; }, 250);
 }
 
 void Shell::add_page(Gtk::Widget& page, const std::string& name, const std::string& title,
@@ -272,6 +312,14 @@ void Shell::build_catalog_page() {  // zone: Catalog (M8, s012)
     add_page(*m_catalog, "catalog", "Catalog", m_catalog->tools_start(), m_catalog->tools_end());
 }
 
+void Shell::build_trash_page() {  // zone: Samson Trash (s014, M10 CP3a)
+    TrashPage::Host h;
+    h.changed = [this] { queue_sidebar(); refresh_info(); };
+    m_trash = std::make_unique<TrashPage>(std::move(h));
+    m_trash->build();
+    add_page(*m_trash, "trash", "Trash", m_trash->tools_start(), m_trash->tools_end());
+}
+
 void Shell::build_health_page() {  // zone: Health (s013, M9 CP4)
     HealthPage::Host h;
     h.runner = &m_runner;
@@ -287,7 +335,7 @@ void Shell::build_health_page() {  // zone: Health (s013, M9 CP4)
     h.recipients = [this] { return m_ring.recipients(); };
     h.catalog = [this] { return m_catalog ? m_catalog->catalog() : nullptr; };
     h.show_catalog = [this] { on_side_pick("catalog", ""); };
-    h.changed = [this] { queue_sidebar(); };
+    h.changed = [this] { if (m_trash) m_trash->shown(); queue_sidebar(); };   // s014: a deep check may fill Samson Trash
     m_health = std::make_unique<HealthPage>(std::move(h));
     m_health->build();
     add_page(*m_health, "health", "Health", m_health->tools_start(), m_health->tools_end());

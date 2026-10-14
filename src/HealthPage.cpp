@@ -1,5 +1,6 @@
 #include "HealthPage.hpp"
 #include "prefs/Settings.hpp"
+#include "originals/Originals.hpp"
 #include "Log.hpp"
 #include "vault/Error.hpp"
 
@@ -276,6 +277,26 @@ void HealthPage::run(std::vector<cat::Entry> items, bool deep) {  // helper: on 
     // a full item list goes to the worker; the catalog stays on this thread.
     std::vector<vault::Recipient> rs = m_host.recipients ? m_host.recipients() : std::vector<vault::Recipient>{};
     const cat::Paths paths = cat::default_paths();
+    // s014 (M10 CP3a): after a passing deep check, originals that pass every
+    // check go to Samson Trash by themselves (Preferences, on by default).
+    // The gate needs folders WITH their listings and the deep checks so far;
+    // both read here, on this thread, from the open catalog.
+    struct Auto { bool on = false; std::vector<cat::Entry> full; std::map<std::string, cat::Check> deep;
+                  std::optional<std::filesystem::path> home; hot::Paths hp; };
+    auto au = std::make_shared<Auto>();
+    if (deep && prefs::load().auto_trash) {
+        if (cat::Catalog* c = m_host.catalog ? m_host.catalog() : nullptr) {
+            std::set<std::string> want;
+            for (const auto& e : items) if (!e.kept.empty()) want.insert(e.sealed);
+            if (!want.empty()) {
+                au->on = true;
+                for (auto& e : originals::items_for(*c)) if (want.count(e.sealed)) au->full.push_back(std::move(e));
+                au->deep = c->last_checks(true);
+                au->home = originals::second_home();
+                au->hp = hot::default_paths();
+            }
+        }
+    }
     m_running = true;
     m_run_deep = deep;
     m_stop = std::make_shared<std::atomic<bool>>(false);
@@ -291,7 +312,7 @@ void HealthPage::run(std::vector<cat::Entry> items, bool deep) {  // helper: on 
     core::Runner* runner = m_host.runner;
     auto stop = m_stop;
     auto tally = m_tally;
-    runner->run_task([items = std::move(items), rs, paths, id, deep, stop, tally, runner] {
+    runner->run_task([items = std::move(items), rs, paths, id, deep, stop, tally, runner, au] {
         for (const auto& e : items) {
             if (*stop) break;
             cat::Check c = deep ? hl::deep(e, *id, [runner, &tally](std::uint64_t) {
@@ -303,8 +324,14 @@ void HealthPage::run(std::vector<cat::Entry> items, bool deep) {  // helper: on 
             if (!c.ok) tally->last_bad = e.name + ": " + c.note;
             // Recorded in the sealed catalog -- no PIN, no name in the clear.
             if (!cat::record_check(paths, c, rs).empty()) ++tally->unrecorded;
+            if (au->on && c.ok) au->deep[c.sealed] = c;   // this pass counts at once
             ++tally->done;
             runner->post({core::RunEvent::Type::Progress, "", "", "", tally->done});
+        }
+        if (au->on && !*stop) {
+            const auto cr = originals::clean(au->full, au->deep, au->home, au->hp, {}, stop.get());
+            tally->trashed = cr.trashed;
+            tally->trashed_bytes = cr.bytes;
         }
         return std::string();
     }, m_host.wake);
@@ -329,10 +356,13 @@ void HealthPage::on_event(const core::RunEvent& e) {  // helper
             m_progress.set_visible(false);
             const bool stopped = m_stop && *m_stop;
             const auto t = m_tally ? *m_tally : Tally{};
+            const std::string moved = t.trashed ? "  " + std::to_string(t.trashed) + " original" + (t.trashed == 1 ? "" : "s") +
+                                                      " passed every check and went to Samson Trash." : "";
             if (e.type == T::Failed) status("The check stopped: " + e.msg, "error");
-            else if (t.bad) status(std::to_string(t.ok) + " fine, " + std::to_string(t.bad) + " with a problem -- " + t.last_bad, "warning");
+            else if (t.bad) status(std::to_string(t.ok) + " fine, " + std::to_string(t.bad) + " with a problem -- " + t.last_bad + moved, "warning");
             else status((stopped ? "Stopped. " : "") + std::to_string(t.ok) + (t.ok == 1 ? " item" : " items") +
-                            (m_run_deep ? " read through: all authentic." : " checked: all whole."), "success");
+                            (m_run_deep ? " read through: all authentic." : " checked: all whole.") + moved, "success");
+            if (t.trashed && m_host.changed) m_host.changed();   // the Trash page's count
             if (t.unrecorded) status(std::to_string(t.unrecorded) + " result(s) could not be written to the catalog.", "warning");
             if (auto lg = log::get(log::Area::Jobs)) lg->info("health: {} done -- {} ok, {} problem(s)", m_run_deep ? "deep" : "quick", t.ok, t.bad);
             if (m_host.task_ended) m_host.task_ended();
