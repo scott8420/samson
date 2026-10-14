@@ -893,8 +893,13 @@ int hot_seal(Ctx& c, const Args& a) {
 }
 
 // ── catalog (M8, s012) ──────────────────────────────────────────────────────
-std::string when(const std::string& iso) {          // "2026-10-13T20:01:02Z" -> "2026-10-13 20:01"
-    return iso.size() >= 16 ? iso.substr(0, 10) + " " + iso.substr(11, 5) : iso;
+std::string when(const std::string& iso) {          // "2026-10-14T01:35:02Z" (UTC) -> local "2026-10-13 20:35"
+    std::tm tm{};
+    if (!strptime(iso.c_str(), "%Y-%m-%dT%H:%M:%SZ", &tm)) return iso;
+    const std::time_t t = timegm(&tm);
+    char b[32];
+    std::strftime(b, sizeof b, "%Y-%m-%d %H:%M", std::localtime(&t));
+    return b;
 }
 std::string until(std::int64_t t) {
     std::time_t tt = static_cast<std::time_t>(t);
