@@ -104,15 +104,20 @@ int main() {
     };
 
     std::cout << "the gate\n";
-    check("no Deep Check yet -> not ready", only(std::nullopt, o::Verdict::NoDeep));
+    // s016 (review): a folder needs its CONTENT fingerprint (from the seal) first.
+    check("no Deep Check yet -> not ready (the file: no deep; the folder: no fingerprint)",
+          verdicts(std::nullopt) == std::set<o::Verdict>{o::Verdict::NoDeep, o::Verdict::NoPrint});
     // A quick check is not enough.
     for (const auto& e : items) c::record_check(CP, c::health::quick(e, rs), rs);
     items = load(deep);
-    check("a quick check does not count", only(std::nullopt, o::Verdict::NoDeep));
+    check("a quick check does not count",
+          verdicts(std::nullopt) == std::set<o::Verdict>{o::Verdict::NoDeep, o::Verdict::NoPrint});
     for (const auto& e : items) {
         const auto r = c::health::deep(e, *kb);
         check("deep check passes: " + e.name, r.ok, r.note);
         c::record_check(CP, r, rs);
+        if (e.kind == "folder")
+            check("deep check of the folder takes its content fingerprint", c::health::learn(CP, e, r, rs) && !r.learned_sha256.empty());
     }
     items = load(deep);
     check("deep checked, no second home -> not ready", only(std::nullopt, o::Verdict::NoHome));

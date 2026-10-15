@@ -9,6 +9,8 @@
 
 #include "json.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -27,7 +29,9 @@ constexpr std::uint64_t kChunk = 65536 + 16;     // FORMAT.md: 64 KiB + the GCM 
 constexpr std::uint64_t kTail = 32 + 16;         // header MAC + payload nonce
 
 Check result(const Entry& e, const char* level, bool ok, std::string note) {
-    return {e.sealed, now_iso(), level, ok, std::move(note)};
+    Check c;
+    c.sealed = e.sealed; c.at = now_iso(); c.level = level; c.ok = ok; c.note = std::move(note);
+    return c;
 }
 
 // Takes the plaintext as it authenticates, hashes it, keeps none of it.
@@ -121,6 +125,31 @@ Check deep(const Entry& e, const v::Identity& id, const std::function<void(std::
             return result(e, "deep", false, x.what());
         }
     }
+    // s016: a sealed folder the catalog knows only from the outside -- read it
+    // through as a tar, and learn its listing (fail closed: all or nothing).
+    if (e.kind == "folder" && needs_print(e)) {
+        try {
+            const auto b = archive::list_bundle(e.sealed, {&id}, [&](std::uint64_t n) {
+                if (stop && *stop) throw v::Error(v::Errc::Io, "stopped");
+                if (progress) progress(n);
+            });
+            Check c = result(e, "deep", true, "opened; every chunk authentic; its listing taken (" +
+                                                  std::to_string(b.files) + " files)");
+            std::vector<Member> ms;
+            ms.reserve(b.entries.size());
+            for (const auto& x : b.entries) ms.push_back({x.path, x.type, x.size, x.mtime});
+            c.learned_members = std::move(ms);
+            c.learned_files = b.files;
+            c.learned_dirs = b.dirs;
+            c.learned_links = b.links;
+            c.learned_size = b.bytes;
+            c.learned_sha256 = b.digest;   // the folder's content fingerprint, from the seal
+            return c;
+        } catch (const std::exception& x) {
+            if (stop && *stop) return result(e, "deep", false, "stopped");
+            return result(e, "deep", false, x.what());
+        }
+    }
     try {
         std::ifstream in(e.sealed, std::ios::binary);
         if (!in) return result(e, "deep", false, "cannot be read");
@@ -132,6 +161,12 @@ Check deep(const Entry& e, const v::Identity& id, const std::function<void(std::
             if (got != e.sha256) return result(e, "deep", false, "opens, but its contents differ from when it was sealed (SHA-256)");
             return result(e, "deep", true, "opened; every chunk authentic; SHA-256 matches the seal's");
         }
+        if (e.kind == "file") {   // s016: no fingerprint yet -- this read takes one
+            Check c = result(e, "deep", true, "opened; every chunk authentic; its fingerprint taken");
+            c.learned_sha256 = got;
+            c.learned_size = sink.bytes();
+            return c;
+        }
         return result(e, "deep", true, "opened; every chunk authentic");
     } catch (const v::Error& x) {
         if (stop && *stop) return result(e, "deep", false, "stopped");   // the stream reports it as a write failure
@@ -140,6 +175,46 @@ Check deep(const Entry& e, const v::Identity& id, const std::function<void(std::
         if (stop && *stop) return result(e, "deep", false, "stopped");
         return result(e, "deep", false, x.what());
     }
+}
+
+bool needs_print(const Entry& e) {
+    // A file: its SHA-256. A folder (review): its CONTENT fingerprint -- a
+    // listing alone (names, sizes, dates) cannot see a file edited with its
+    // size and date kept. A Deep Check takes both from the seal.
+    if (e.kind == "file" || e.kind == "folder") return e.sha256.empty();
+    return false;
+}
+
+bool learn(const Paths& p, const Entry& e, const Check& c, const std::vector<vault::Recipient>& rs, std::string* why) {
+    if (!c.ok || c.level != "deep" || c.sealed != e.sealed || e.id.empty()) return false;
+    // s016 (review): a PATCH, not the whole entry again -- applied only if this
+    // id still has this sealed place, so a stale copy can never bring back an
+    // entry a re-seal replaced, nor undo a claim made meanwhile.
+    Patch x;
+    x.id = e.id;
+    x.sealed = e.sealed;
+    if (e.kind == "file" && !c.learned_sha256.empty() && e.sha256.empty()) {
+        x.sha256 = c.learned_sha256;
+        x.size = c.learned_size;
+        // The original's date, as a hint for "revised" (the fingerprint decides).
+        std::error_code ec;
+        if (!e.kept.empty()) {
+            struct stat st{};
+            if (::stat(e.kept.c_str(), &st) == 0) x.mtime = static_cast<std::int64_t>(st.st_mtime);
+        }
+    } else if (e.kind == "folder" && c.learned_members) {
+        x.members = *c.learned_members;
+        x.files = c.learned_files;
+        x.dirs = c.learned_dirs;
+        x.links = c.learned_links;
+        x.size = c.learned_size;
+        if (!c.learned_sha256.empty()) x.sha256 = c.learned_sha256;
+    } else {
+        return false;
+    }
+    const std::string w = record_patch(p, x, rs);
+    if (!w.empty()) { if (why) *why = w; return false; }
+    return true;
 }
 
 std::time_t parse_iso(const std::string& iso) {

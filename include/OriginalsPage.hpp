@@ -75,6 +75,7 @@ private:
         std::vector<std::string> problems;
         std::uint64_t read = 0;
         bool looked = false;
+        originals::Claim claim;           // s016: this look's scan (claimed on the worker)
     };
     void repaint();
     void update_buttons();
@@ -100,6 +101,7 @@ private:
     Gtk::Box                m_box_row{Gtk::Orientation::HORIZONTAL, 8};   // the originals container, locked
     widgets::Label          m_box_text;
     widgets::Button         m_box_open;
+    widgets::Label          m_scan_text;         // s016: the scan-and-claim diagnostic line
     Gtk::Box                m_spot_row{Gtk::Orientation::HORIZONTAL, 8};
     widgets::Label          m_spot_text;
     widgets::Button         m_spot_go;
@@ -123,6 +125,8 @@ private:
     std::vector<originals::Review>  m_kept;
     std::vector<originals::Revised> m_revised;
     std::size_t             m_let_go = 0;        // kept once, gone now (Samson Trash, or removed by hand)
+    originals::Claim        m_claim;             // s016: this look's scan -- claimed by name, unknown, no fingerprint
+    bool                    m_scanned = false;
     hot::Paths              m_hp;
     std::optional<std::filesystem::path> m_home;
     bool                    m_view_rev = false;

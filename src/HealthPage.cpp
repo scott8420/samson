@@ -367,6 +367,21 @@ void HealthPage::run(std::vector<cat::Entry> items, bool deep, bool spot) {  // 
             if (!c.ok) tally->last_bad = e.name + ": " + c.note;
             // Recorded in the sealed catalog -- no PIN, no name in the clear.
             if (!cat::record_check(paths, c, rs).empty()) ++tally->unrecorded;
+            // s016: a passing deep check of an entry with no fingerprint / listing took one.
+            if (deep && c.ok) {
+                std::string lw;
+                if (hl::learn(paths, e, c, rs, &lw)) {
+                    ++tally->learned;
+                    if (au->on) {   // the gate below must see what was just learned
+                        for (auto& f : au->full)
+                            if (f.sealed == e.sealed) {
+                                if (!c.learned_sha256.empty()) { f.sha256 = c.learned_sha256; f.size = c.learned_size; }
+                                if (c.learned_members) { f.members = *c.learned_members; f.files = c.learned_files;
+                                                         f.dirs = c.learned_dirs; f.links = c.learned_links; f.scanned = false; }
+                            }
+                    }
+                } else if (!lw.empty()) ++tally->unrecorded;
+            }
             if (au->on && c.ok) au->deep[c.sealed] = c;   // this pass counts at once
             ++tally->done;
             runner->post({core::RunEvent::Type::Progress, "", "", "", tally->done});
@@ -408,12 +423,15 @@ void HealthPage::on_event(const core::RunEvent& e) {  // helper
                 try { hl::save_spot(sp); } catch (const std::exception&) { ++m_tally->unrecorded; }
             }
             const auto t = m_tally ? *m_tally : Tally{};
+            const std::string learned = t.learned ? "  " + std::to_string(t.learned) + (t.learned == 1 ? " fingerprint" : " fingerprints") +
+                                                        " taken from the sealed files." : "";
             const std::string moved = t.trashed ? "  " + std::to_string(t.trashed) + " original" + (t.trashed == 1 ? "" : "s") +
                                                       " passed every check and went to Samson Trash." : "";
+            const std::string moved_l = learned + moved;
             const char* what = m_run_spot ? " spot-checked: all authentic." : m_run_deep ? " read through: all authentic." : " checked: all whole.";
             if (e.type == T::Failed) status("The check stopped: " + e.msg, "error");
-            else if (t.bad) status(std::to_string(t.ok) + " fine, " + std::to_string(t.bad) + " with a problem -- " + t.last_bad + moved, "warning");
-            else status((stopped ? "Stopped. " : "") + std::to_string(t.ok) + (t.ok == 1 ? " item" : " items") + what + moved, "success");
+            else if (t.bad) status(std::to_string(t.ok) + " fine, " + std::to_string(t.bad) + " with a problem -- " + t.last_bad + moved_l, "warning");
+            else status((stopped ? "Stopped. " : "") + std::to_string(t.ok) + (t.ok == 1 ? " item" : " items") + what + moved_l, "success");
             if (t.trashed && m_host.changed) m_host.changed();   // the Trash page's count
             if (t.unrecorded) status(std::to_string(t.unrecorded) + " result(s) could not be written to the catalog.", "warning");
             if (auto lg = log::get(log::Area::Jobs)) lg->info("health: {} done -- {} ok, {} problem(s)", m_run_spot ? "spot" : m_run_deep ? "deep" : "quick", t.ok, t.bad);

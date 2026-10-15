@@ -258,6 +258,35 @@ std::string to_json(const Check& c) {
     return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
+std::string to_json(const Patch& x) {
+    json j = {{"v", 1}, {"type", "patch"}, {"id", x.id}, {"sealed", x.sealed}};
+    if (x.kept) j["kept"] = *x.kept;
+    if (x.sha256) j["sha256"] = *x.sha256;
+    if (x.size) j["size"] = *x.size;
+    if (x.mtime) j["mtime"] = *x.mtime;
+    if (x.members) {
+        json ms = json::array();
+        for (const auto& m : *x.members) ms.push_back({{"p", m.path}, {"t", std::string(1, m.type)}, {"s", m.size}, {"m", m.mtime}});
+        j["members"] = std::move(ms);
+        j["files"] = x.files;
+        j["dirs"] = x.dirs;
+        j["links"] = x.links;
+    }
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::string record_patch(const Paths& p, const Patch& x, const std::vector<v::Recipient>& rs) noexcept {
+    try {
+        if (x.id.empty() || x.sealed.empty()) return "a patch needs an id and a sealed place";
+        write_record(p, to_json(x), rs);
+        return "";
+    } catch (const std::exception& e) {
+        return e.what();
+    } catch (...) {
+        return "unknown error";
+    }
+}
+
 std::string record_check(const Paths& p, Check c, const std::vector<v::Recipient>& rs) noexcept {
     try {
         if (c.at.empty()) c.at = now_iso();
@@ -441,6 +470,51 @@ void remove_item(sqlite3* db, const std::string& id) {
 }
 
 // Returns false when the entry was not taken (a scan never replaces a richer entry).
+// s016: a patch changes only the fields it names, only if the id still has
+// that sealed place; otherwise it is dropped (stale -- a re-seal since).
+void apply_patch(sqlite3* db, const json& j) {
+    if (j.value("v", 0) != 1) bad("patch of an unknown version");
+    auto str = [&](const char* k) {
+        if (!j.contains(k) || !j[k].is_string()) bad("patch field of the wrong type");
+        return j[k].get<std::string>();
+    };
+    const std::string id = str("id"), sealed = str("sealed");
+    {
+        Stmt s(db, "SELECT sealed FROM items WHERE id=?1");
+        s.text(1, id);
+        if (!s.step() || s.str(0) != sealed) return;   // gone, or sealed again since: nothing to change
+    }
+    if (j.contains("kept")) Stmt(db, "UPDATE items SET kept=?2 WHERE id=?1").text(1, id).text(2, str("kept")).run();
+    if (j.contains("sha256")) Stmt(db, "UPDATE items SET sha256=?2, scanned=0 WHERE id=?1").text(1, id).text(2, str("sha256")).run();
+    if (j.contains("size")) {
+        if (!j["size"].is_number_unsigned()) bad("patch field of the wrong type");
+        Stmt(db, "UPDATE items SET size=?2 WHERE id=?1").text(1, id).num(2, static_cast<std::int64_t>(j["size"].get<std::uint64_t>())).run();
+    }
+    if (j.contains("mtime")) {
+        if (!j["mtime"].is_number_integer()) bad("patch field of the wrong type");
+        Stmt(db, "UPDATE items SET mtime=?2 WHERE id=?1").text(1, id).num(2, j["mtime"].get<std::int64_t>()).run();
+    }
+    if (j.contains("members")) {
+        if (!j["members"].is_array()) bad("patch field of the wrong type");
+        auto cnt = [&](const char* k) {
+            if (!j.contains(k) || !j[k].is_number_unsigned()) bad("patch field of the wrong type");
+            return static_cast<std::int64_t>(j[k].get<std::uint64_t>());
+        };
+        Stmt(db, "UPDATE items SET files=?2, dirs=?3, links=?4, scanned=0 WHERE id=?1")
+            .text(1, id).num(2, cnt("files")).num(3, cnt("dirs")).num(4, cnt("links")).run();
+        Stmt(db, "DELETE FROM members WHERE item=?1").text(1, id).run();
+        Stmt m(db, "INSERT INTO members VALUES(?1,?2,?3,?4,?5,?6)");
+        std::int64_t seq = 0;
+        for (const auto& x : j["members"]) {
+            if (!x.is_object() || !x.contains("p") || !x["p"].is_string() || !x.contains("t") || !x["t"].is_string() ||
+                x["t"].get<std::string>().size() != 1)
+                bad("patch member of the wrong shape");
+            m.text(1, id).num(2, seq++).text(3, x["p"].get<std::string>()).text(4, x["t"].get<std::string>())
+             .num(5, static_cast<std::int64_t>(x.value("s", std::uint64_t{0}))).num(6, x.value("m", std::int64_t{0})).run();
+        }
+    }
+}
+
 bool upsert(sqlite3* db, const Entry& e) {
     {
         Stmt s(db, std::string("SELECT ") + kItemCols + " FROM items i WHERE i.sealed=?1 OR i.id=?2");
@@ -590,6 +664,14 @@ std::size_t Catalog::merge_inbox() {
                 done.push_back(f);
                 continue;
             }
+            if (j.is_object() && j.value("type", "") == "patch") {
+                OPENSSL_cleanse(s.data(), s.size());
+                apply_patch(m_db, j);
+                exec(m_db, "RELEASE rec");
+                ++taken;
+                done.push_back(f);
+                continue;
+            }
             if (!j.is_object()) bad("entry is not a JSON object");
             const Entry e = from_json(s);
             OPENSSL_cleanse(s.data(), s.size());
@@ -686,7 +768,8 @@ std::map<std::string, Check> Catalog::last_checks(bool deep_only) const {
     Stmt s(m_db, std::string("SELECT sealed, at, level, ok, note FROM checks") + (deep_only ? " WHERE level='deep'" : "") +
                      " ORDER BY at, rowid");     // same second: the later written wins
     while (s.step()) {
-        Check c{s.str(0), s.str(1), s.str(2), s.i64(3) != 0, s.str(4)};
+        Check c;
+        c.sealed = s.str(0); c.at = s.str(1); c.level = s.str(2); c.ok = s.i64(3) != 0; c.note = s.str(4);
         out[c.sealed] = std::move(c);     // later rows win: the latest
     }
     return out;

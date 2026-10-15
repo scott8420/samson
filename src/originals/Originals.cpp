@@ -1,6 +1,7 @@
 #include "originals/Originals.hpp"
 #include "prefs/Settings.hpp"
 #include "catalog/Health.hpp"
+#include "archive/Archive.hpp"
 #include "vault/Bytes.hpp"
 #include "vault/Crypto.hpp"
 
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -150,7 +152,35 @@ std::string kept_differs(const catalog::Entry& e, const fs::path& kept,
     if (e.kind == "folder") {
         if (!fs::is_directory(st)) return "not a folder any more";
         if (e.members.empty()) return "the catalog has no listing of it";
-        return folder_differs(kept, e.members);
+        if (auto d = folder_differs(kept, e.members); !d.empty()) return d;
+        // s016 (review): a folder whose listing was taken from its seal also has
+        // a CONTENT fingerprint -- a file edited with its size and date kept
+        // (rsync -t, a photo tool's "keep date") is caught here.
+        if (!e.sha256.empty()) {
+            archive::FolderDigest dg;
+            std::vector<char> buf(1 << 16);
+            for (const auto& m : e.members) {
+                if (stopped(stop)) return "stopped";
+                const std::string rel = drop_top(m.path);
+                const fs::path abs = rel.empty() ? kept : kept / rel;
+                if (m.type != 'f') { dg.entry(m.type, m.path, 0); continue; }
+                const auto sz = fs::file_size(abs, ec);
+                if (ec) return rel + " cannot be read";
+                dg.entry('f', m.path, sz);
+                std::ifstream in(abs, std::ios::binary);
+                if (!in) return rel + " cannot be read";
+                while (in) {
+                    in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+                    const auto got = in.gcount();
+                    if (got <= 0) break;
+                    dg.data(buf.data(), static_cast<std::size_t>(got));
+                    if (progress) progress(static_cast<std::uint64_t>(got));
+                }
+                if (in.bad()) return rel + " cannot be read";
+            }
+            if (dg.hex() != e.sha256) return "its contents changed since it was sealed";
+        }
+        return "";
     }
     return "an archive -- its originals are not Samson's to remove";
 }
@@ -285,6 +315,7 @@ const char* words(Verdict v) {
         case Verdict::SealGone:    return "the sealed file is missing";
         case Verdict::Waiting:     return "waiting to be filed";
         case Verdict::Locked:      return "in a locked container";
+        case Verdict::NoPrint:     return "no fingerprint yet";
     }
     return "?";
 }
@@ -308,6 +339,9 @@ Review judge(const catalog::Entry& e, const std::map<std::string, catalog::Check
     r.bytes = bytes_on_disk(kept);
     // Cheap looks first, the reads last.
     if (!fs::is_regular_file(e.sealed, ec)) { r.verdict = Verdict::SealGone; r.why = e.sealed; return r; }
+    // s016: an entry known only from the outside has nothing to compare the
+    // original with until a Deep Check reads the seal and takes its fingerprint.
+    if (catalog::health::needs_print(e)) { r.verdict = Verdict::NoPrint; r.why = "Health -> Deep Check takes one from the sealed file"; return r; }
     auto it = deep.find(e.sealed);
     if (it == deep.end() || it->second.at < e.sealed_at) { r.verdict = Verdict::NoDeep; r.why = "Health -> Deep Check"; return r; }
     if (!it->second.ok) { r.verdict = Verdict::DeepFailed; r.why = it->second.note; return r; }
@@ -483,6 +517,8 @@ std::vector<Revised> revised(const std::vector<catalog::Entry>& items, const std
     for (const auto& e : items) {
         if (stopped(stop)) break;
         if (e.kind != "file" && e.kind != "folder") continue;
+        // s016 (review): known only from the outside -- nothing to compare with yet.
+        if (e.kind == "file" ? e.sha256.empty() : (e.scanned || e.members.empty())) continue;
         std::vector<fs::path> places;
         if (!e.source.empty() && seen.insert(canon(e.source).string()).second) places.push_back(e.source);
         if (!e.kept.empty()) places.push_back(e.kept);
@@ -578,6 +614,114 @@ std::string folder_differs(const fs::path& dir, const std::vector<catalog::Membe
     for (const auto& [rel, m] : want)
         if (!found.count(rel)) return rel + " is gone";
     return "";
+}
+
+// ── scan and claim (s016) ───────────────────────────────────────────────────
+
+Claim claim(const catalog::Catalog& db, const hot::Paths& hp, const std::vector<vault::Recipient>& rs,
+            const catalog::Paths& cp) {
+    auto items = items_for(db);   // newest first, folders with their listings
+    return claim(items, hp, rs, cp);
+}
+
+Claim claim(std::vector<catalog::Entry>& items, const hot::Paths& hp, const std::vector<vault::Recipient>& rs,
+            const catalog::Paths& cp) {
+    Claim c;
+    if (hp.locked) { c.locked = true; return c; }
+    std::error_code ec;
+    if (!fs::is_directory(hp.done, ec)) return c;
+    std::map<std::string, catalog::Entry*> by_kept, by_sealed;
+    std::map<std::string, std::vector<catalog::Entry*>> by_file;   // sealed file name -> entries
+    for (auto& e : items) {
+        if (e.kind != "file" && e.kind != "folder") continue;
+        if (!e.kept.empty()) by_kept.emplace(canon(e.kept).string(), &e);        // the newest wins
+        by_sealed.emplace(canon(e.sealed).string(), &e);
+        by_file[fs::path(e.sealed).filename().string()].push_back(&e);
+    }
+    std::vector<fs::path> there;
+    for (fs::directory_iterator it(hp.done, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        if (n.empty() || n[0] == '.') continue;          // hidden: a filing in progress, .part
+        there.push_back(it->path());
+    }
+    std::sort(there.begin(), there.end());
+    for (const auto& x : there) {
+        const std::string key = canon(x).string();
+        if (auto k = by_kept.find(key); k != by_kept.end()) {
+            ++c.kept;
+            if (catalog::health::needs_print(*k->second)) ++c.no_print;
+            continue;
+        }
+        const bool dir = fs::is_directory(fs::symlink_status(x, ec));
+        const std::string name = x.filename().string();
+        const std::string file = name + (dir ? ".tar.zst.smsn" : ".smsn");
+        catalog::Entry* e = nullptr;
+        if (auto s = by_sealed.find(canon(hp.sealed / file).string()); s != by_sealed.end()) e = s->second;
+        else if (auto f = by_file.find(file); f != by_file.end()) {
+            // Elsewhere: only when exactly one seal of that file name is known.
+            std::set<std::string> places;
+            for (const auto* p : f->second) places.insert(canon(p->sealed).string());
+            if (places.size() == 1) e = f->second.front();
+        }
+        if (!e || e->kind != (dir ? "folder" : "file")) { c.unknown.push_back(x); continue; }
+        if (!e->kept.empty() && canon(e->kept) != canon(x) && fs::exists(fs::symlink_status(e->kept, ec))) {
+            // Its seal already names another kept original that is still there.
+            c.unknown.push_back(x);
+            continue;
+        }
+        // A patch: only `kept`, and only if this id still has this sealed place.
+        catalog::Patch p;
+        p.id = e->id;
+        p.sealed = e->sealed;
+        p.kept = x.string();
+        if (const auto w = catalog::record_patch(cp, p, rs); !w.empty()) {
+            c.problems.push_back(name + ": " + w);
+            continue;
+        }
+        e->kept = x.string();   // the caller's copy follows (the look that claimed judges it at once)
+        by_kept.emplace(key, e);
+        ++c.kept;
+        ++c.claimed;
+        if (catalog::health::needs_print(*e)) ++c.no_print;
+    }
+    return c;
+}
+
+namespace {
+fs::path scan_file() { return prefs::file().parent_path() / "originals-scan.json"; }
+}  // namespace
+
+ScanNote last_scan() {
+    ScanNote s;
+    try {
+        std::ifstream in(scan_file());
+        if (!in) return s;
+        const auto j = json::parse(in);
+        s.at = j.value("at", std::string());
+        s.kept = j.value("kept", std::size_t{0});
+        s.claimed = j.value("claimed", std::size_t{0});
+        s.unknown = j.value("unknown", std::size_t{0});
+        s.no_print = j.value("no_print", std::size_t{0});
+        s.locked = j.value("locked", false);
+    } catch (const std::exception&) {
+        return ScanNote{};
+    }
+    return s;
+}
+
+void save_scan(const Claim& c) {
+    try {
+        json j{{"at", catalog::now_iso()}, {"kept", c.kept}, {"claimed", c.claimed}, {"unknown", c.unknown.size()},
+               {"no_print", c.no_print}, {"locked", c.locked}};
+        const fs::path f = scan_file();
+        std::error_code ec;
+        fs::create_directories(f.parent_path(), ec);
+        // Its own .part (samsond and the window may both write): never a torn file.
+        const fs::path part = f.string() + "." + std::to_string(::getpid()) + "-" +
+                              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".part";
+        { std::ofstream out(part, std::ios::trunc); out << j.dump(2) << "\n"; if (!out) return; }
+        fs::rename(part, f, ec);
+    } catch (const std::exception&) {}
 }
 
 }  // namespace samson::originals

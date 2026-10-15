@@ -509,6 +509,83 @@ int main() {
         check("deep: stopped says so", h::deep(e, *kb, {}, &stop).note == "stopped");
     }
 
+    // ── patches (s016, M10 "scan and claim" + review) ──────────────────────
+    std::cout << "patches\n";
+    {
+        namespace h = c::health;
+        auto a = file_entry("patched.txt", "/p/patched.txt.smsn");
+        a.id = "aaaaaaaaaaaaaaaa";
+        a.scanned = true;
+        a.sha256.clear();
+        c::record(P, a, rs);
+        c::Patch k;
+        k.id = a.id; k.sealed = a.sealed; k.kept = "/home/user/Samson/seal-done/patched.txt";
+        check("patch: recorded (no PIN)", c::record_patch(P, k, rs).empty());
+        {
+            auto cat = c::Catalog::open(P, *kcat, rs);
+            const auto e = cat.item(a.id);
+            check("patch: kept set, the rest as it was", e && e->kept == *k.kept && e->name == "patched.txt" && e->scanned && e->sha256.empty());
+            check("patch: no fingerprint -> needs one", e && h::needs_print(*e));
+        }
+        // learn: a passing deep check that took a fingerprint -> a patch (scanned off)
+        c::Check d;
+        d.sealed = a.sealed; d.at = c::now_iso(); d.level = "deep"; d.ok = true; d.note = "ok";
+        d.learned_sha256 = std::string(64, 'b'); d.learned_size = 77;
+        check("learn: recorded as a patch", h::learn(P, a, d, rs));
+        {
+            auto cat = c::Catalog::open(P, *kcat, rs);
+            const auto e = cat.item(a.id);
+            check("learn: sha256 + size in, scanned off, kept KEPT (a patch, not the stale copy)",
+                  e && e->sha256 == std::string(64, 'b') && e->size == 77 && !e->scanned && e->kept == *k.kept);
+            check("learn: no longer needs a fingerprint", e && !h::needs_print(*e));
+        }
+        auto fail = d; fail.ok = false;
+        check("learn: a failed check learns nothing", !h::learn(P, a, fail, rs));
+        auto quick = d; quick.level = "quick";
+        check("learn: a quick check learns nothing", !h::learn(P, a, quick, rs));
+        // The review's case: a stale patch after a RE-SEAL (a new id now owns the place).
+        auto b = file_entry("patched.txt", "/p/patched.txt.smsn");
+        b.id = "bbbbbbbbbbbbbbbb";
+        b.sha256 = std::string(64, 'c');
+        c::record(P, b, rs);
+        c::Patch stale;
+        stale.id = a.id; stale.sealed = a.sealed; stale.sha256 = std::string(64, 'd'); stale.kept = "/stale/place";
+        c::record_patch(P, stale, rs);
+        {
+            auto cat = c::Catalog::open(P, *kcat, rs);
+            check("re-seal: the old id is gone", !cat.item(a.id));
+            const auto e = cat.item(b.id);
+            check("re-seal: a stale patch of the old id changes NOTHING (no resurrection, no field)",
+                  e && e->sha256 == std::string(64, 'c') && e->kept.empty());
+        }
+        // A patch whose sealed place no longer matches its id: dropped.
+        c::Patch moved;
+        moved.id = b.id; moved.sealed = "/elsewhere/patched.txt.smsn"; moved.kept = "/x";
+        c::record_patch(P, moved, rs);
+        {
+            auto cat = c::Catalog::open(P, *kcat, rs);
+            check("patch for another sealed place: dropped", cat.item(b.id)->kept.empty());
+        }
+        // A folder: the listing in, members replaced, counts set.
+        c::Entry f;
+        f.id = "ffffffffffffffff"; f.kind = "folder"; f.name = "Larkspur"; f.sealed = "/p/Larkspur.tar.zst.smsn"; f.scanned = true;
+        c::record(P, f, rs);
+        c::Check fd;
+        fd.sealed = f.sealed; fd.at = c::now_iso(); fd.level = "deep"; fd.ok = true;
+        fd.learned_members = std::vector<c::Member>{{"Larkspur", 'd', 0, 1}, {"Larkspur/a.txt", 'f', 3, 2}};
+        fd.learned_files = 1; fd.learned_dirs = 1; fd.learned_size = 3; fd.learned_sha256 = std::string(64, 'e');
+        check("learn a folder: recorded", h::needs_print(f) && h::learn(P, f, fd, rs));
+        {
+            auto cat = c::Catalog::open(P, *kcat, rs);
+            const auto e = cat.item(f.id);
+            check("learn a folder: listing, counts, content fingerprint, scanned off",
+                  e && e->members.size() == 2 && e->members[1].path == "Larkspur/a.txt" && e->files == 1 && e->dirs == 1 &&
+                      e->sha256 == std::string(64, 'e') && !e->scanned && !h::needs_print(*e));
+        }
+        // A patch of the wrong shape: set aside, the merge goes on.
+        check("patch without an id: refused at the source", !c::record_patch(P, c::Patch{}, rs).empty());
+    }
+
     // ── the monthly spot check (s016, M10 CP4) ─────────────────────────────
     std::cout << "spot check\n";
     {

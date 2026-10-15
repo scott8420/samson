@@ -129,7 +129,7 @@ chk "... it opens with the paper key to the new words" bash -c "
 
 echo "-- Spot Check… (Originals) -> Health, PIN, a few read through --"
 click 865 85 1                                     # back to Kept
-click 918 169 1.5; shot 09-spot-pin                # Spot Check… -> Health -> PIN
+click 918 194 1.5; shot 09-spot-pin                # Spot Check… -> Health -> PIN (s016: under the scan line)
 xdotool type --delay 20 123456; xdotool key Return
 waitlog "health: spot done" 60; sleep 0.5; shot 10-spot-done
 chk "the spot check read the picked items through" logged "health: spot done -- 3 ok, 0 problem"
@@ -138,8 +138,16 @@ chk "... no names in it" bash -c "! grep -q 'Taxes\|letter' $W/config/samson/spo
 chk "recorded as deep checks in the catalog" bash -c "$B/samson-cli catalog check >/dev/null 2>&1"
 xdotool key ctrl+9; sleep 1.5; shot 11-originals-after
 
+echo "-- s016 scan and claim: a stray original with no seal is shown, left alone --"
+echo stray > $W/Samson/seal-done/stray.txt
+n=$(nlog "originals page: looked"); click $OX_REFRESH 30 0.2
+for _ in $(seq 40); do [[ $(nlog "originals page: looked") -gt $n ]] && break; sleep 0.25; done
+sleep 0.5; shot 12-stray
+chk "the scan: 1 kept, 1 unknown" logged "originals page: scan -- 1 kept, 0 claimed, 1 unknown, 0 no fingerprint"
+chk "the stray is still there, untouched" bash -c "grep -q stray $W/Samson/seal-done/stray.txt"
+
 xdotool key ctrl+q; sleep 1.5
-chk "app log: no file name" bash -c "! grep -q 'Taxes\|letter' $W/app.log"
+chk "app log: no file name" bash -c "! grep -q 'Taxes\|letter\|stray' $W/app.log"
 chk "no GTK warnings" bash -c "! grep -q 'Gtk-WARNING\|Gtk-CRITICAL' $W/app.log"
 echo "-----------------------------------------------"
 echo "$pass pass / $fail fail   (screenshots in $W)"

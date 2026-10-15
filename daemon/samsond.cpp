@@ -224,6 +224,7 @@ struct Daemon {
         last_housekeeping = now;
         const auto st = prefs::load();
         spot_reminder(st, now);
+        scan_and_claim();
         if (st.empty_trash_days <= 0) return;
         const auto r = originals::empty_trash(st.empty_trash_days, place());
         if (r.removed || !r.problems.empty())
@@ -233,6 +234,31 @@ struct Daemon {
     // s016 (M10 CP4): the monthly spot check needs a PIN, so samsond only
     // reminds -- once a day at most, once it is due, while there is a
     // catalog to check from. Counts and dates only (spot-check.json).
+    // s016 (Scott: "a diagnostic ... scan and claim, as a background task"):
+    // hourly, while the catalog lease is held, originals in seal-done that no
+    // entry claims are claimed by name (records only -- nothing moves). The
+    // journal gets counts, never names. No lease: nothing (no PIN from here).
+    void scan_and_claim() {
+        namespace cat = samson::catalog;
+        try {
+            const auto cp = cat::default_paths();
+            if (!cat::has_key(cp)) return;
+            const auto k = cat::load_key(cp);
+            auto key = cat::lease::take(k);
+            if (!key) return;
+            std::vector<v::Recipient> rs = v::Keyring::load(keyring).recipients();
+            v::check_policy(rs);
+            auto db = cat::Catalog::open(cp, *key, rs);
+            const auto c = originals::claim(db, place(), rs, cp);
+            originals::save_scan(c);
+            if (c.claimed || !c.unknown.empty() || !c.problems.empty())
+                log("originals scan: " + std::to_string(c.kept) + " kept (" + std::to_string(c.claimed) + " claimed now), " +
+                    std::to_string(c.unknown.size()) + " with no seal known, " + std::to_string(c.no_print) + " with no fingerprint" +
+                    (c.problems.empty() ? "" : ", " + std::to_string(c.problems.size()) + " not recorded"));
+        } catch (const std::exception&) {
+            log("originals scan: could not read the catalog");   // no names, no paths
+        }
+    }
     std::time_t last_spot_reminder = 0;
     void spot_reminder(const prefs::Settings& st, std::time_t now) {
         namespace hl = samson::catalog::health;

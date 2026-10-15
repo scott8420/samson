@@ -1055,6 +1055,9 @@ int catalog_check(Ctx& c, const Args& a) {
         std::cout << (r.ok ? "ok      " : "PROBLEM ") << e.name << "  -- " << r.note << "\n";
         if (const auto why = cat::record_check(p, r, c.ring.recipients()); !why.empty())
             std::cout << "note    not recorded in the catalog: " << why << "\n";
+        std::string lw;
+        if (deep && !cat::health::learn(p, e, r, c.ring.recipients(), &lw) && !lw.empty())
+            std::cout << "note    its fingerprint was not recorded: " << lw << "\n";
     }
     if (deep && ok) {   // s014 CP3a: passed -> the gate -> Samson Trash
         std::set<std::string> checked;
@@ -1088,6 +1091,9 @@ int catalog_spot(Ctx& c, const Args& a) {
         std::cout << (r.ok ? "ok      " : "PROBLEM ") << e.name << "  -- " << r.note << "\n";
         if (const auto why = cat::record_check(p, r, c.ring.recipients()); !why.empty())
             std::cout << "note    not recorded in the catalog: " << why << "\n";
+        std::string lw;
+        if (!cat::health::learn(p, e, r, c.ring.recipients(), &lw) && !lw.empty())
+            std::cout << "note    its fingerprint was not recorded: " << lw << "\n";
     }
     cat::health::Spot sp = cat::health::last_spot();
     sp.at = cat::now_iso();
@@ -1157,8 +1163,34 @@ std::vector<cat::Entry> originals_items(Ctx& c, const Args& a, std::map<std::str
     const auto k = cat::load_key(p);
     const v::Identity* reader = catalog_reader(c, a, k);
     auto db = cat::Catalog::open(p, *reader, c.ring.recipients());
+    // s016: claim originals the catalog does not yet know as kept (by name).
+    const auto cl = org::claim(db, org::paths_now(), c.ring.recipients(), p);
+    org::save_scan(cl);
+    if (cl.claimed) {
+        std::cout << "note    " << cl.claimed << " original" << (cl.claimed == 1 ? "" : "s") << " in seal-done claimed by name\n";
+        db.refresh();
+    }
     deep = db.last_checks(true);
     return org::items_for(db);
+}
+
+// s016 (Scott: "a diagnostic ... scan and claim"): what is in seal-done, and
+// which seal each belongs to. Names are printed here (Scott's own terminal).
+int originals_scan(Ctx& c, const Args& a) {
+    const auto p = cat::default_paths();
+    const auto k = cat::load_key(p);
+    const v::Identity* reader = catalog_reader(c, a, k);
+    auto db = cat::Catalog::open(p, *reader, c.ring.recipients());
+    const auto hp = org::paths_now();
+    const auto cl = org::claim(db, hp, c.ring.recipients(), p);
+    org::save_scan(cl);
+    if (cl.locked) { std::cout << "the originals container " << org::box_name(hp) << " is locked -- open it, then scan again\n"; return 0; }
+    for (const auto& u : cl.unknown) std::cout << "unknown " << u.filename().string() << "  -- no seal found for it (left alone)\n";
+    for (const auto& w : cl.problems) std::cerr << "FAILED  " << w << "\n";
+    std::cout << "scan    " << cl.kept << " kept (" << cl.claimed << " claimed now), " << cl.unknown.size() << " unknown";
+    if (cl.no_print) std::cout << ", " << cl.no_print << " with no fingerprint yet (samson-cli catalog check --deep takes one)";
+    std::cout << "\n";
+    return cl.problems.empty() ? 0 : 1;
 }
 
 int originals_home(const Args& a) {
@@ -1411,6 +1443,7 @@ int usage() {
         "samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised   (s014, M10)\n"
         "samson-cli originals trash | put-back NAME... | delete NAME... [--yes] | empty [--older DAYS] [--yes]   (Samson Trash)\n"
         "samson-cli originals file                 (s015) the originals container open: file what waits, and older ones\n"
+        "samson-cli originals scan                 (s016) claim originals in seal-done by name; list what matches no seal\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -1478,6 +1511,7 @@ int main(int argc, char** argv) {
             if (sub == "mirror") return originals_mirror(a);
             if (sub == "clean") return originals_clean(c, a);
             if (sub == "revised") return originals_revised(c, a);
+            if (sub == "scan") return originals_scan(c, a);
             if (sub == "file") return originals_file(c, a);
             if (sub == "trash") return originals_trash();
             if (sub == "put-back") return originals_put_back(a);

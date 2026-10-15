@@ -32,6 +32,17 @@ Check quick(const Entry& e, const std::vector<vault::Recipient>& rs);
 Check deep(const Entry& e, const vault::Identity& id, const std::function<void(std::uint64_t)>& progress = {},
            const std::atomic<bool>* stop = nullptr);
 
+// s016 (M10, "scan and claim"): does this entry lack what the gate compares
+// an original against -- a file's fingerprint, or a folder's content
+// fingerprint (and maybe its listing)?
+// (Entries from "Add Sealed Files" were made from the outside only.) A
+// passing deep() of such an entry learns it from the sealed file itself.
+bool needs_print(const Entry& e);
+// Records what `c` learned into the entry (same id, so it replaces it; no
+// PIN: the inbox). `e` is the entry as the catalog has it. Returns true when
+// something was recorded; `why` gets the reason when it could not be.
+bool learn(const Paths& p, const Entry& e, const Check& c, const std::vector<vault::Recipient>& rs, std::string* why = nullptr);
+
 enum class State { Fine, Due, Problem };
 State state(const std::optional<Check>& last, std::time_t now, int due_days = kStaleDays);   // s014: Preferences
 std::time_t parse_iso(const std::string& iso);   // "YYYY-MM-DDTHH:MM:SSZ" -> unix; 0 if not that

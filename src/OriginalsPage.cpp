@@ -62,7 +62,7 @@ widgets::Dot dot_for(org::Verdict v) {
     switch (v) {
         case V::Ready: return widgets::Dot::On;
         case V::Waiting: case V::Locked: case V::Gone: case V::NotKept: return widgets::Dot::Off;
-        case V::NoDeep: case V::NoHome: case V::NoCopy: case V::Changed: return widgets::Dot::Warn;
+        case V::NoDeep: case V::NoHome: case V::NoCopy: case V::Changed: case V::NoPrint: return widgets::Dot::Warn;
         case V::DeepFailed: case V::CopyDiffers: case V::SealGone: return widgets::Dot::Bad;
     }
     return widgets::Dot::Off;
@@ -73,6 +73,7 @@ std::string next_step(org::Verdict v) {
     switch (v) {
         case V::Ready: return "Move to Trash lets it go (Put Back on the Trash page returns it).";
         case V::NoDeep: return "Health -> pick it -> Deep Check (or wait for the spot check to pick it).";
+        case V::NoPrint: return "Known only from the outside: Health -> pick it -> Deep Check reads the sealed file and takes its fingerprint.";
         case V::NoHome: return "Copy to Second Home: pick a folder on your backup drive.";
         case V::NoCopy: return "Copy to Second Home (is the drive plugged in?).";
         case V::CopyDiffers: return "Copy to Second Home copies it again; then look again.";
@@ -96,6 +97,7 @@ OriginalsPage::OriginalsPage(Host host)
       m_home_pick("originals.home_pick"),
       m_box_text("originals.box"),
       m_box_open("originals.box_open"),
+      m_scan_text("originals.scan"),
       m_spot_text("originals.spot"),
       m_spot_go("originals.spot_go"),
       m_scroll("originals.scroll"),
@@ -159,6 +161,10 @@ void OriginalsPage::build() {
     line(m_home_row, m_home_text, m_home_pick, "Pick…");
     m_home_pick.signal_clicked().connect([this] { pick_home(false); });
     append(m_home_row);
+    m_scan_text.set_xalign(0.0f);
+    m_scan_text.set_wrap(true);
+    m_scan_text.set_visible(false);
+    append(m_scan_text);
     line(m_spot_row, m_spot_text, m_spot_go, "Spot Check…");
     m_spot_go.set_tooltip_text("Health's monthly spot check: a few sealed things read through -- one PIN, one touch");
     m_spot_go.signal_clicked().connect([this] { if (m_host.spot_check) m_host.spot_check(); });
@@ -279,8 +285,14 @@ void OriginalsPage::look() {
     }
     const auto home = m_home;
     const hot::Paths hp = m_hp;
-    start(Job::Look, [items = std::move(items), deep = std::move(deep), home, hp, this](Found& f, const std::atomic<bool>& stop) {
+    std::vector<vault::Recipient> rs = m_host.recipients ? m_host.recipients() : std::vector<vault::Recipient>{};
+    start(Job::Look, [items = std::move(items), deep = std::move(deep), home, hp, rs, this](Found& f, const std::atomic<bool>& stop) mutable {
         core::Runner* runner = m_host.runner;
+        // s016 (Scott: "scan and claim"): originals the catalog does not know as
+        // kept yet are claimed by name -- patches only, nothing moves. Here, on
+        // the worker (review: never on the window's thread); `items` follow.
+        f.claim = org::claim(items, hp, rs);
+        org::save_scan(f.claim);
         auto progress = [runner, &f](std::uint64_t n) {
             f.read += n;
             runner->post({core::RunEvent::Type::Progress, "", "", "", f.read});
@@ -341,6 +353,13 @@ void OriginalsPage::on_event(const core::RunEvent& e) {
     auto say = [&](const std::string& t, const char* c) { msg = t; css = c; };
     switch (job) {
         case Job::Look: {
+            m_claim = f.claim;
+            m_scanned = true;
+            if (auto lg = log::get(log::Area::Jobs))
+                lg->info("originals page: scan -- {} kept, {} claimed, {} unknown, {} no fingerprint", m_claim.kept, m_claim.claimed,
+                         m_claim.unknown.size(), m_claim.no_print);
+            if (m_claim.claimed)   // take the claims in now (the inbox), here on the catalog's thread
+                if (cat::Catalog* c = m_host.catalog ? m_host.catalog() : nullptr) { try { c->refresh(); } catch (const std::exception&) {} }
             if (f.looked) {
                 // An original already let go (in Samson Trash, or removed by hand) is
                 // not kept any more: counted in the summary, not shown as a card.
@@ -356,6 +375,7 @@ void OriginalsPage::on_event(const core::RunEvent& e) {
                 std::set<std::string> keep;   // picks that still exist
                 for (const auto& r : m_kept) if (m_sel.count(r.item.kept)) keep.insert(r.item.kept);
                 for (const auto& r : m_revised) if (m_sel.count("r:" + r.where.string())) keep.insert("r:" + r.where.string());
+                for (const auto& u : m_claim.unknown) if (m_sel.count("u:" + u.string())) keep.insert("u:" + u.string());
                 m_sel = std::move(keep);
                 m_status.set_visible(false);
             } else if (stopped) {
@@ -411,6 +431,19 @@ void OriginalsPage::repaint() {
     while (auto* c = m_list.get_first_child()) m_list.remove(*c);
     const bool open = m_host.catalog && m_host.catalog();
     if (open && m_looked && !m_view_rev) {
+        // s016: in seal-done, but no seal found for it -- shown, left alone.
+        for (const auto& u : m_claim.unknown) {
+            std::error_code ec;
+            const bool folder = fs::is_directory(u, ec);
+            auto card = widgets::make_card("u:" + u.string(),
+                                           widgets::make_tile(folder ? "folder-symbolic" : "text-x-generic-symbolic", false, 46,
+                                                              folder ? "folder" : "file"),
+                                           "<b>" + Glib::Markup::escape_text(u.filename().string()) + "</b>", tilde(u.string()));
+            widgets::card_status(card, widgets::Dot::Warn, "No seal known -- left alone")
+                ->set_tooltip_text("Its sealed file was not found under its name (moved, or renamed?). Samson never removes it.");
+            m_list.append(*card.child);
+            if (m_sel.count("u:" + u.string())) m_list.select_child(*card.child);
+        }
         for (const auto& r : m_kept) {
             auto card = widgets::make_card(r.item.kept,
                                            widgets::make_tile(icon_for(r.item), r.verdict == org::Verdict::Ready, 46, r.item.kind),
@@ -439,7 +472,7 @@ void OriginalsPage::repaint() {
             if (m_sel.count(id)) m_list.select_child(*card.child);
         }
     }
-    const std::size_t shown_n = m_view_rev ? m_revised.size() : m_kept.size();
+    const std::size_t shown_n = m_view_rev ? m_revised.size() : m_kept.size() + m_claim.unknown.size();
     m_scroll.set_visible(open && m_looked && shown_n > 0);
     m_empty.set_visible(!(open && m_looked && shown_n > 0));
     if (!open)
@@ -499,6 +532,16 @@ void OriginalsPage::paint_top() {
         m_home_text.set_markup("Second home  <span alpha='70%'>" + Glib::Markup::escape_text(tilde(m_home->string())) + "</span>" +
                                (there ? "" : "  -- <b>not there now</b> (is the drive plugged in?)"));
         m_home_pick.set_label("Change…");
+    }
+    // s016: the scan-and-claim line.
+    m_scan_text.set_visible(open && m_scanned && !m_claim.locked);
+    if (m_scan_text.get_visible()) {
+        std::string t = "Scan: " + std::to_string(m_claim.kept) + " kept";
+        if (m_claim.claimed) t += " (" + std::to_string(m_claim.claimed) + " just claimed by name)";
+        t += " · " + std::to_string(m_claim.unknown.size()) + " with no seal known";
+        if (m_claim.no_print) t += " · " + std::to_string(m_claim.no_print) + " need a Deep Check for a fingerprint";
+        if (!m_claim.problems.empty()) t += " · " + std::to_string(m_claim.problems.size()) + " could not be recorded";
+        m_scan_text.set_text(t);
     }
     // The spot check.
     const std::string sl = m_host.spot_line ? m_host.spot_line() : "";
@@ -621,7 +664,18 @@ void OriginalsPage::on_clean() {
     if (m_host.other_busy && m_host.other_busy()) { status("Busy -- wait for the other run to finish.", "warning"); return; }
     cat::Catalog* c = m_host.catalog ? m_host.catalog() : nullptr;
     if (!c) { status("Unlock the catalog first.", "warning"); return; }
-    auto items = picked_entries();
+    // Review: each one as the catalog has it NOW (a claim this look made may
+    // have been dropped at the merge -- a re-seal meanwhile); anything that
+    // differs from what was judged is left alone.
+    std::vector<cat::Entry> items;
+    std::size_t skipped = 0;
+    try { c->refresh(); } catch (const std::exception&) {}
+    for (const auto& e : picked_entries()) {
+        auto now = c->item(e.id);
+        if (now && now->sealed == e.sealed && now->kept == e.kept) items.push_back(std::move(*now));
+        else ++skipped;
+    }
+    if (skipped) status(std::to_string(skipped) + " changed in the catalog since the look -- left alone; Refresh.", "warning");
     if (items.empty()) return;
     std::map<std::string, cat::Check> deep;
     try { deep = c->last_checks(true); } catch (const std::exception& e) { status(e.what(), "error"); return; }
@@ -684,7 +738,7 @@ void OriginalsPage::on_seal_again() {
 void OriginalsPage::on_show() {
     if (m_sel.size() != 1 || !window()) return;
     const std::string id = *m_sel.begin();
-    const fs::path p = id.rfind("r:", 0) == 0 ? fs::path(id.substr(2)) : fs::path(id);
+    const fs::path p = id.rfind("r:", 0) == 0 || id.rfind("u:", 0) == 0 ? fs::path(id.substr(2)) : fs::path(id);
     std::error_code ec;
     if (!fs::exists(fs::symlink_status(p, ec))) { status("It is not there now: " + tilde(p.string()), "warning"); return; }
     auto launcher = Gtk::FileLauncher::create(Gio::File::create_for_path(p.string()));
@@ -714,7 +768,7 @@ widgets::Dot OriginalsPage::dot() const {
         if (x == widgets::Dot::Bad) return widgets::Dot::Bad;
         if (x == widgets::Dot::Warn) d = widgets::Dot::Warn;
     }
-    if (!m_revised.empty() && d == widgets::Dot::On) d = widgets::Dot::Warn;
+    if ((!m_revised.empty() || !m_claim.unknown.empty()) && d == widgets::Dot::On) d = widgets::Dot::Warn;
     return d;
 }
 
@@ -735,6 +789,17 @@ InfoView OriginalsPage::info() const {
         v.rows.push_back({"Sealed", local(r.item.sealed_at)});
         if (!r.why.empty()) v.rows.push_back({"Detail", r.why});
         v.note = next_step(r.verdict);
+        return v;
+    }
+    for (const auto& u : m_claim.unknown) {
+        if ("u:" + u.string() != id) continue;
+        std::error_code ec;
+        v.icon = fs::is_directory(u, ec) ? "folder-symbolic" : "text-x-generic-symbolic";
+        v.title = u.filename().string();
+        v.subtitle = "No seal known";
+        v.rows.push_back({"Where", tilde(u.string())});
+        v.note = "In seal-done, but no sealed file of that name is in the catalog -- it may have been renamed or moved. "
+                 "Samson leaves it alone; seal it again (right-click Seal) if it matters.";
         return v;
     }
     for (const auto& r : m_revised) {

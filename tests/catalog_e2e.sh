@@ -191,7 +191,7 @@ expect "the checks merged into the catalog" S catalog list
 
 echo "-- s014 M10: removing originals -- the gate, the second home, Samson Trash, revised files --"
 expect "originals: a look (the lease, no PIN)" S originals
-has "wait    Receipts  -- no Deep Check since the seal" "Receipts waits: no Deep Check yet"
+has "wait    Receipts  -- no fingerprint yet" "Receipts waits: no fingerprint yet (s016: a folder needs its content fingerprint from a Deep Check)"
 ! grep -q "minutes.txt" "$w/out" && ok "a CLI seal (original not kept) is not listed" || bad "CLI seal listed"
 expect "clean --yes before the gate holds" S originals clean --yes
 has "0 original(s) to Samson Trash" "nothing goes"
@@ -240,6 +240,74 @@ expect "revised: after editing" S originals revised
 has "changed $w/files/minutes.txt" "the edited file is listed"
 has "changed $w/files/Receipts" "the folder back at its From place, changed, is listed"
 expect "originals home --clear" S originals home --clear
+
+echo "-- s016: scan and claim -- originals the catalog does not know as kept --"
+H="$SAMSON_HOT_DIR"; other="$w/other-catalog"
+echo "old letter" > "$H/sealed/old letter.txt"                       # (1) as s012: sealed, no Kept
+S seal "$H/sealed/old letter.txt" >/dev/null 2>&1; mv "$H/sealed/old letter.txt" "$H/seal-done/"
+echo "keys photo" > "$w/keys.jpeg"                                     # (2) a file and (3) a folder this
+mkdir -p "$w/Larkspur/sub"; echo l1 > "$w/Larkspur/a.txt"; echo l2 > "$w/Larkspur/sub/b.txt"   # catalog only
+SAMSON_CATALOG_DIR="$other" S hot seal "$w/keys.jpeg" >/dev/null 2>&1   # knows from "Add Sealed"
+SAMSON_CATALOG_DIR="$other" S hot seal "$w/Larkspur" >/dev/null 2>&1
+expect "Add Sealed: the outside of sealed/" S catalog scan "$H/sealed"
+echo stray > "$H/seal-done/stray.txt"                                  # (4) no seal at all
+snap() { (cd "$H" && find . -path ./trash -prune -o -printf '%p %s %T@\n' | sort | md5sum); }
+before=$(snap)
+expect "originals scan" S originals scan
+has "unknown stray.txt  -- no seal found" "the stray is listed, left alone"
+has "(3 claimed now), 1 unknown, 2 with no fingerprint" "3 claimed by name; 2 known only from the outside"
+[[ "$(snap)" == "$before" ]] && ok "the scan moved, renamed and touched nothing" || bad "the scan changed the Samson folder"
+expect "scan again" S originals scan
+has "(0 claimed now)" "again: nothing new to claim"
+expect "originals: the claimed ones are judged" S originals
+has "wait    old letter.txt  -- no Deep Check since the seal" "the s012-style one: wants a Deep Check"
+has "wait    keys.jpeg  -- no fingerprint yet" "the outside-only file: no fingerprint yet"
+has "wait    Larkspur  -- no fingerprint yet" "the outside-only folder: no fingerprint yet"
+expect "deep check keys (PIN): takes the fingerprint" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog check --deep keys"
+has "keys.jpeg  -- opened; every chunk authentic; its fingerprint taken" "the file's fingerprint taken from the seal"
+expect "deep check Larkspur (PIN): takes the listing" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog check --deep Larkspur"
+has "Larkspur  -- opened; every chunk authentic; its listing taken (2 files)" "the folder's listing taken from the seal"
+expect "originals: after the deep check" S originals
+has "wait    keys.jpeg  -- no second home picked" "keys.jpeg: fingerprint matches, on to the next check"
+has "wait    Larkspur  -- no second home picked" "Larkspur: listing matches, on to the next check"
+mkdir -p "$w/drive2"; S originals home "$w/drive2" >/dev/null 2>&1; S originals mirror >/dev/null 2>&1
+expect "originals: with a second home" S originals
+has "ready   keys.jpeg" "keys.jpeg READY: its original matches the fingerprint taken from the seal"
+has "ready   Larkspur" "Larkspur READY: its folder matches the listing taken from the seal"
+echo "edited" >> "$H/seal-done/keys.jpeg"
+expect "originals: an edited original" S originals
+has "wait    keys.jpeg  -- changed since it was sealed" "the learned fingerprint catches an edit"
+echo "keys photo" > "$H/seal-done/keys.jpeg"; touch -d @0 "$H/seal-done/keys.jpeg"
+echo l3 > "$H/seal-done/Larkspur/new.txt"
+expect "originals: a file added to a claimed folder" S originals
+has "wait    Larkspur  -- changed since it was sealed" "the learned listing catches an added file"
+rm "$H/seal-done/Larkspur/new.txt"
+f="$H/seal-done/Larkspur/a.txt"; t=$(stat -c %Y "$f"); printf 'L1\n' > "$f"; touch -d "@$t" "$f"   # same size, same date
+expect "originals: a file in the folder edited, size and date kept" S originals
+has "wait    Larkspur  -- changed since it was sealed" "the folder's content fingerprint (from the seal) catches it"
+printf 'l1\n' > "$f"; touch -d "@$t" "$f"
+expect "originals: put back as sealed" S originals
+has "ready   Larkspur" "Larkspur ready again"
+S originals home --clear >/dev/null 2>&1
+mkdir -p "$w/cut"; echo c1 > "$w/cut/x.txt"
+SAMSON_CATALOG_DIR="$other" S hot seal "$w/cut" >/dev/null 2>&1
+cutf="$H/sealed/cut.tar.zst.smsn"; truncate -s $(( $(stat -c %s "$cutf") - 40 )) "$cutf"
+S catalog scan "$H/sealed" >/dev/null 2>&1; S originals scan >/dev/null 2>&1
+expect_fail "deep check of a cut-off sealed folder: exit 1" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog check --deep cut"
+! grep -q "listing taken" "$w/out" && ok "a cut-off seal hands over no listing" || bad "a cut-off seal gave a listing"
+expect "originals: the cut one" S originals
+has "wait    cut  -- no fingerprint yet" "still no fingerprint -- nothing learned from a bad seal"
+rm -rf "$H/seal-done/cut" "$cutf"
+! grep -qa "keys\|Larkspur\|stray\|old letter" "$XDG_CONFIG_HOME/samson/originals-scan.json" && grep -q '"unknown": 1' "$XDG_CONFIG_HOME/samson/originals-scan.json" \
+    && ok "originals-scan.json: counts, no names" || bad "originals-scan.json"
+echo "memo" > "$H/sealed/memo.txt"; S seal "$H/sealed/memo.txt" >/dev/null 2>&1; mv "$H/sealed/memo.txt" "$H/seal-done/"
+SAMSON_NOTIFY_LOG="$w/claim-notes" timeout 3 "$build/samsond" --keyring "$ring" --settle 300 </dev/null >/dev/null 2>"$w/claim-d.log" || true
+grep -q "originals scan: .*(1 claimed now), 1 with no seal known" "$w/claim-d.log" && ok "samsond (the lease held): claimed the new one in the background" \
+    || { bad "samsond background claim"; cat "$w/claim-d.log"; }
+! grep -q "memo\|stray\|keys\|Larkspur" "$w/claim-d.log" && ok "samsond's journal names no file" || bad "samsond's journal names a file"
+expect "scan after samsond" S originals scan
+has "(0 claimed now)" "samsond's claim is in the catalog"
+rm -f "$H/seal-done/stray.txt"
 
 echo "-- the hot folder (samsond) records; Lock All ends the lease --"
 "$build/samsond" --keyring "$ring" --settle 300 </dev/null >/dev/null 2>"$w/d.log" & d=$!

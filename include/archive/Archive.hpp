@@ -16,6 +16,8 @@
 #include "vault/Keys.hpp"
 
 #include <functional>
+
+#include "vault/Crypto.hpp"
 #include <string>
 #include <vector>
 
@@ -89,6 +91,17 @@ RestoreResult restore_bundle_paths(const std::filesystem::path& smsn, const std:
                                    const std::filesystem::path& out, const std::vector<std::string>& paths,
                                    const Progress& progress = {});
 
+// s016 (M10, Scott: "scan and claim"): read a sealed folder (FOLDER.tar.zst.smsn)
+// through with a key -- every chunk authenticates, to the last -- and hand
+// back what is inside (tar order, "<folder>/..." paths), its counts and file
+// bytes. Nothing is written. Throws vault::Error on any failure (fail closed:
+// a listing is only returned when the whole file authenticated). For sealed
+// folders the catalog knows only from the outside ("Add Sealed Files").
+// `progress(bytes)` may throw to stop.
+struct BundleResult;
+BundleResult list_bundle(const std::filesystem::path& smsn, const std::vector<const vault::Identity*>& ids,
+                         const std::function<void(std::uint64_t)>& progress = {});
+
 // s009 (Scott: "bind the files of a folder first"): one folder -> ONE sealed
 // tar.zst file (no parts, no index, no manifest) -- for the hot folder and
 // right-click Seal. Written via <out>.part, fsync'd, renamed; then PROVEN:
@@ -100,6 +113,22 @@ RestoreResult restore_bundle_paths(const std::filesystem::path& smsn, const std:
 struct BundleResult {
     std::uint64_t files = 0, dirs = 0, links = 0, bytes = 0;
     std::vector<IndexEntry> entries;      // s012: what is inside, tar order (for the catalog)
+    std::string digest;                   // s016: list_bundle only -- FolderDigest of what was read
+};
+
+// s016 (FORMAT.md "Entries": a folder's sha256): a folder's CONTENT
+// fingerprint -- SHA-256 over, for each entry in tar order, its type
+// letter, 0x00, its path, 0x00, its size in decimal, 0x00, then (a file)
+// its bytes. Taken from the seal by list_bundle; the gate takes the same
+// from a kept folder, so a file edited with its date and size kept is still
+// caught.
+class FolderDigest {
+public:
+    void entry(char type, const std::string& path, std::uint64_t size);
+    void data(const void* p, std::size_t n);
+    std::string hex();                    // once; the object is spent after
+private:
+    vault::crypto::Sha256 m_sha;
 };
 BundleResult seal_folder(const std::filesystem::path& dir, const std::filesystem::path& out,
                          const std::vector<vault::Recipient>& rs);

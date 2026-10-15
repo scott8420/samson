@@ -65,6 +65,13 @@ struct Check {
     std::string level;           // "quick" (no key) | "deep" (a YubiKey or the paper)
     bool ok = false;
     std::string note;            // plain words: what was found
+    // s016 (in memory only, never written in a check record): what a passing
+    // deep check learned that the entry lacked -- a file's SHA-256 and size,
+    // or a sealed folder's listing. health::learn() records it in the entry.
+    std::string learned_sha256;
+    std::uint64_t learned_size = 0;
+    std::optional<std::vector<Member>> learned_members;
+    std::uint64_t learned_files = 0, learned_dirs = 0, learned_links = 0;
 };
 std::string to_json(const Check& c);
 Entry from_json(const std::string& s);      // throws vault::Error(BadHeader) on a bad entry
@@ -96,6 +103,23 @@ std::filesystem::path record(const Paths& p, Entry e, const std::vector<vault::R
 std::string record_quietly(const Paths& p, const Entry& e, const std::vector<vault::Recipient>& rs) noexcept;
 // A check result, the same way (s013). "" = written.
 std::string record_check(const Paths& p, Check c, const std::vector<vault::Recipient>& rs) noexcept;
+
+// s016 (M10 "scan and claim", review): a PATCH -- a few fields of one entry,
+// changed in place at merge, and only if an entry with that id still has
+// that sealed place (a re-seal since, or a record made from a stale copy,
+// changes nothing). Claims set `kept`; a deep check that learned what the
+// entry lacked sets the fingerprint / listing (and scanned = false).
+// FORMAT.md "Patches".
+struct Patch {
+    std::string id, sealed;
+    std::optional<std::string> kept, sha256;
+    std::optional<std::uint64_t> size;
+    std::optional<std::int64_t> mtime;
+    std::optional<std::vector<Member>> members;    // with files / dirs / links
+    std::uint64_t files = 0, dirs = 0, links = 0;
+};
+std::string to_json(const Patch& p);
+std::string record_patch(const Paths& p, const Patch& x, const std::vector<vault::Recipient>& rs) noexcept;   // "" = written
 
 // "Add sealed files" (s012): entries for the .smsn files and archive sets
 // under `dir`, from the outside only (name, size, date, where -- no key).

@@ -138,6 +138,7 @@ enum class Verdict {
     SealGone,     // the .smsn itself is missing
     Waiting,      // s015: waiting to be filed in the originals container
     Locked,       // s015: in the originals container, which is locked
+    NoPrint,      // s016: the catalog has no fingerprint (or listing) to compare it with -- a Deep Check takes one
 };
 const char* words(Verdict v);   // "ready", "changed since sealed", ...
 
@@ -194,6 +195,37 @@ struct CleanResult {
 CleanResult clean(const std::vector<catalog::Entry>& items, const std::map<std::string, catalog::Check>& deep,
                   const std::optional<fs::path>& home, const hot::Paths& hp = paths_now(),
                   const std::function<void(std::uint64_t)>& progress = {}, const std::atomic<bool>* stop = nullptr);
+
+// ── scan and claim (s016, Scott: "a diagnostic ... scan and claim, as a background task") ──
+// Originals in seal-done (the container's, when open) that no catalog entry
+// claims as Kept -- sealed before s013 recorded Kept, or known only from
+// "Add Sealed Files" -- are matched by name to their seal: X claims the
+// entry whose sealed file is sealed/X.smsn (a folder: X.tar.zst.smsn; else
+// the one entry anywhere with that file name). Claiming records the entry
+// again with kept = X (same id; the inbox, no PIN). Nothing is moved,
+// renamed or read; a wrong match is harmless -- the gate compares contents
+// and says "changed". What matches no seal is listed, and left alone.
+// samsond runs it hourly while the catalog lease is held; the Originals page
+// on every look; `samson-cli originals scan`.
+struct Claim {
+    std::size_t kept = 0;              // originals there the catalog knows as kept (after this scan)
+    std::size_t claimed = 0;           // ... of those, claimed by THIS scan
+    std::size_t no_print = 0;          // kept, but no fingerprint / listing yet (a Deep Check takes one)
+    std::vector<fs::path> unknown;     // there, but no seal found -- left alone
+    std::vector<std::string> problems; // "NAME: why"
+    bool locked = false;               // the originals container is locked: not looked at
+};
+Claim claim(const catalog::Catalog& db, const hot::Paths& hp, const std::vector<vault::Recipient>& rs,
+            const catalog::Paths& cp = catalog::default_paths());
+// The same on entries already read (items_for) -- for a worker thread: the
+// catalog stays on its own thread. Claimed entries get `kept` set in `items`.
+Claim claim(std::vector<catalog::Entry>& items, const hot::Paths& hp, const std::vector<vault::Recipient>& rs,
+            const catalog::Paths& cp = catalog::default_paths());
+// The last scan, beside settings.json (originals-scan.json): a date and
+// counts, never a name.
+struct ScanNote { std::string at; std::size_t kept = 0, claimed = 0, unknown = 0, no_print = 0; bool locked = false; };
+ScanNote last_scan();
+void save_scan(const Claim& c);       // never throws
 
 // ── revised files ───────────────────────────────────────────────────────────
 struct Revised {

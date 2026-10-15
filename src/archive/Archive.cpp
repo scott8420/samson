@@ -775,6 +775,94 @@ void prove_bundle(const fs::path& out, const fs::path& dir, const vault::Secret&
 }
 }  // namespace
 
+void FolderDigest::entry(char type, const std::string& path, std::uint64_t size) {
+    std::string h(1, type);
+    h.push_back('\0');
+    h += path;
+    h.push_back('\0');
+    h += std::to_string(size);
+    h.push_back('\0');
+    m_sha.update(reinterpret_cast<const std::uint8_t*>(h.data()), h.size());
+}
+void FolderDigest::data(const void* p, std::size_t n) { m_sha.update(static_cast<const std::uint8_t*>(p), n); }
+std::string FolderDigest::hex() { return vault::hex_encode(m_sha.final()); }
+
+BundleResult list_bundle(const fs::path& smsn, const std::vector<const vault::Identity*>& ids,
+                         const std::function<void(std::uint64_t)>& progress) {
+    std::ifstream f(smsn, std::ios::binary);
+    if (!f) throw Error(Errc::Io, "cannot read the sealed folder");
+    // The ids open the header; the reader then hands out only authenticated chunks.
+    struct Reader {
+        vault::OpenReader open;
+        std::vector<std::uint8_t> buf = std::vector<std::uint8_t>(1 << 16);
+        std::exception_ptr err;
+        struct ::archive* a = nullptr;
+        Reader(std::istream& i, const std::vector<const vault::Identity*>& ids) : open(i, ids) {}
+        ~Reader() { if (a) archive_read_free(a); }
+        static la_ssize_t on_read(struct ::archive*, void* ctx, const void** out) {
+            auto* r = static_cast<Reader*>(ctx);
+            try {
+                const std::size_t n = r->open.read(r->buf.data(), r->buf.size());
+                *out = r->buf.data();
+                return static_cast<la_ssize_t>(n);
+            } catch (...) { r->err = std::current_exception(); return -1; }
+        }
+    } r(f, ids);
+    r.a = archive_read_new();
+    archive_read_support_filter_zstd(r.a);
+    archive_read_support_format_tar(r.a);
+    if (archive_read_open(r.a, &r, nullptr, &Reader::on_read, nullptr) != ARCHIVE_OK) {
+        if (r.err) std::rethrow_exception(r.err);
+        la_fail(r.a, "opening the sealed folder");
+    }
+    BundleResult res;
+    FolderDigest dg;
+    archive_entry* e = nullptr;
+    std::vector<char> data(1 << 16);
+    std::uint64_t seen = 0;
+    for (;;) {
+        const int rc = archive_read_next_header(r.a, &e);
+        if (r.err) std::rethrow_exception(r.err);
+        if (rc == ARCHIVE_EOF) break;
+        if (rc < ARCHIVE_WARN) la_fail(r.a, "reading the sealed folder");
+        std::string path = archive_entry_pathname(e);
+        while (path.size() > 1 && path.back() == '/') path.pop_back();
+        const auto type = archive_entry_filetype(e);
+        IndexEntry ie{path, '?', 0, static_cast<std::int64_t>(archive_entry_mtime(e))};
+        if (type == AE_IFDIR) { ie.type = 'd'; ++res.dirs; dg.entry('d', path, 0); }
+        else if (type == AE_IFLNK) { ie.type = 'l'; ++res.links; dg.entry('l', path, 0); }
+        else if (type == AE_IFREG) {
+            ie.type = 'f';
+            // The size from the header; the bytes that follow must add up to it.
+            const auto declared = static_cast<std::uint64_t>(archive_entry_size(e));
+            dg.entry('f', path, declared);
+            std::uint64_t n = 0;
+            for (;;) {
+                const la_ssize_t got = archive_read_data(r.a, data.data(), data.size());
+                if (r.err) std::rethrow_exception(r.err);
+                if (got < 0) la_fail(r.a, "reading file data");
+                if (got == 0) break;
+                dg.data(data.data(), static_cast<std::size_t>(got));
+                n += static_cast<std::uint64_t>(got);
+                seen += static_cast<std::uint64_t>(got);
+                if (progress) progress(seen);
+            }
+            if (n != declared) throw Error(Errc::Corrupt, "a file in the sealed folder is not the size its header says");
+            ie.size = n;
+            ++res.files;
+            res.bytes += n;
+        } else {
+            throw Error(Errc::Corrupt, "an unexpected entry type in the sealed folder");
+        }
+        res.entries.push_back(std::move(ie));
+    }
+    // To the last chunk: a file cut short after the tar's end still fails here.
+    if (r.err) std::rethrow_exception(r.err);
+    while (r.open.read(r.buf.data(), r.buf.size())) {}
+    res.digest = dg.hex();   // only once the whole file authenticated
+    return res;
+}
+
 BundleResult seal_folder(const fs::path& dir, const fs::path& out, const std::vector<vault::Recipient>& rs) {
     vault::check_policy(rs);
     std::error_code ec;
@@ -815,7 +903,7 @@ BundleResult seal_folder(const fs::path& dir, const fs::path& out, const std::ve
             sw.finish();
             os.close();
             if (!os) throw Error(Errc::Io, "write failed");
-            made = {res.files, res.dirs, res.links, res.bytes_in, to_entries(w.entries)};
+            made = {res.files, res.dirs, res.links, res.bytes_in, to_entries(w.entries), {}};
         }
         if (const int sfd = ::open(part.c_str(), O_RDONLY); sfd >= 0) {
             const int rc = ::fsync(sfd);
