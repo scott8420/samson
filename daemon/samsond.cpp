@@ -24,6 +24,7 @@
 #include "hot/Hot.hpp"
 #include "prefs/Settings.hpp"
 #include "originals/Originals.hpp"
+#include "catalog/Health.hpp"
 #include "container/Container.hpp"
 #include "vault/Error.hpp"
 #include "vault/Keyring.hpp"
@@ -222,11 +223,30 @@ struct Daemon {
         if (now - last_housekeeping < 3600) return;
         last_housekeeping = now;
         const auto st = prefs::load();
+        spot_reminder(st, now);
         if (st.empty_trash_days <= 0) return;
         const auto r = originals::empty_trash(st.empty_trash_days, place());
         if (r.removed || !r.problems.empty())
             log("Samson Trash: " + std::to_string(r.removed) + " older than " + std::to_string(st.empty_trash_days) +
                 " days deleted for good" + (r.problems.empty() ? "" : ", " + std::to_string(r.problems.size()) + " could not be"));
+    }
+    // s016 (M10 CP4): the monthly spot check needs a PIN, so samsond only
+    // reminds -- once a day at most, once it is due, while there is a
+    // catalog to check from. Counts and dates only (spot-check.json).
+    std::time_t last_spot_reminder = 0;
+    void spot_reminder(const prefs::Settings& st, std::time_t now) {
+        namespace hl = samson::catalog::health;
+        std::error_code ec;
+        if (!fs::exists(samson::catalog::default_paths().db(), ec)) return;
+        if (last_spot_reminder && now - last_spot_reminder < 86400) return;   // even if the file could not be written
+        if (!hl::spot_remind(hl::last_spot(), now, st.spot_days)) return;
+        notify("Time for the monthly spot check",
+               "Samson -> Health -> Spot Check: one PIN and a touch, and a few sealed things are read through.");
+        last_spot_reminder = now;
+        auto sp = hl::last_spot();   // read again: the window may have just written a spot check
+        sp.reminded_at = samson::catalog::now_iso();
+        try { hl::save_spot(sp); } catch (const std::exception&) { log("spot check: could not note the reminder"); }
+        log("spot check: reminded");
     }
     void mirror_after(const prefs::Settings& st) {
         if (!st.mirror_after_seal) return;

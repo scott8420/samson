@@ -43,6 +43,11 @@ struct Settings {
     // ── Catalog + Health ─────────────────────────────────────────────────────
     std::string lease = "week";       // the unlock's default length: day | week | month
     int due_days = 30;                // Health: not checked this long = due
+    // s016 (M10 CP4): the monthly spot check -- one PIN + touch, a few sealed
+    // things read through in memory. samsond reminds once this many days have
+    // passed since the last one (0 = never reminds).
+    int spot_days = 30;
+    int spot_count = 5;               // how many things one spot check reads
 
     // ── Originals (M10) ──────────────────────────────────────────────────────
     bool auto_trash = true;           // an original that passes the gate goes to Samson Trash by itself

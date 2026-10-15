@@ -1,5 +1,6 @@
 #include "Shell.hpp"
 #include "TrashPage.hpp"
+#include "OriginalsPage.hpp"
 #include "ArchivePage.hpp"
 #include "CatalogPage.hpp"
 #include "HealthPage.hpp"
@@ -89,6 +90,9 @@ void Shell::repaint_sidebar() {  // helper: the groups, from what the pages hold
                                               open ? widgets::Dot::On : widgets::Dot::Off}}, ""};
     if (m_health)
         lib.items.push_back({"health", "", "Health", "emblem-favorite-symbolic", m_health->summary() + " (Ctrl+7)", m_health->dot()});
+    if (m_originals)   // s016 (M10 CP4): kept originals and their verdicts
+        lib.items.push_back({"originals", "", "Originals", "document-open-recent-symbolic",
+                             "Kept originals: " + m_originals->summary() + " (Ctrl+9)", m_originals->dot()});
     if (m_trash)   // s014: Samson Trash -- a grey dot while it holds something
         lib.items.push_back({"trash", "", "Trash", m_trash->count() ? "user-trash-full-symbolic" : "user-trash-symbolic",
                              "Samson Trash: " + m_trash->summary() + " (Ctrl+8)", m_trash->count() ? widgets::Dot::Off : widgets::Dot::None});
@@ -121,6 +125,7 @@ void Shell::refresh_info() {  // helper
     else if (p == "catalog" && m_catalog) v = m_catalog->info();
     else if (p == "health" && m_health) v = m_health->info();
     else if (p == "trash" && m_trash) v = m_trash->info();
+    else if (p == "originals" && m_originals) v = m_originals->info();
     auto t = m_page_titles.find(p);
     m_info.set_title(t != m_page_titles.end() ? t->second : "Info");
     m_info.show(v);
@@ -226,6 +231,8 @@ void Shell::sync_header() {  // helper: the title, one line, the page's tools
         sub = m_health->summary();
     } else if (p == "trash" && m_trash) {
         sub = m_trash->summary();
+    } else if (p == "originals" && m_originals) {
+        sub = m_originals->summary();
     }
     m_subtitle.set_text(sub);
     m_subtitle.set_visible(!sub.empty());

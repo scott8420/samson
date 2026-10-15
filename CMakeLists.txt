@@ -232,6 +232,7 @@ add_executable(samson
     src/CatalogPage.cpp
     src/HealthPage.cpp
     src/TrashPage.cpp
+    src/OriginalsPage.cpp
     # s007: Containers (M5) -- LUKS2 disks in a file, opened with the YubiKey.
     src/ContainersPage.cpp
     src/BrowseWindow.cpp

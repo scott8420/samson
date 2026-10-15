@@ -5,8 +5,14 @@
 #include "vault/Crypto.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
+#include "prefs/Settings.hpp"
 
+#include "json.hpp"
+
+#include <algorithm>
+#include <cstdio>
 #include <fstream>
+#include <random>
 #include <set>
 #include <streambuf>
 
@@ -153,6 +159,79 @@ State state(const std::optional<Check>& last, std::time_t now, int due_days) {
     // A check "from the future" (a wrong clock) is not trusted to last.
     if (!at || at > now + 86400 || now - at > static_cast<std::time_t>(due_days) * 86400) return State::Due;
     return State::Fine;
+}
+
+// ── the monthly spot check (s016, M10 CP4) ──────────────────────────────────
+
+std::vector<Entry> spot_pick(const std::vector<Entry>& items, const std::map<std::string, Check>& deep, std::size_t n,
+                             std::uint64_t seed) {
+    std::vector<Entry> pool;
+    std::set<std::string> seen;
+    for (const auto& e : items)
+        if (!e.sealed.empty() && seen.insert(e.sealed).second) pool.push_back(e);
+    if (n >= pool.size()) return pool;
+    std::mt19937_64 rng(seed ? seed : std::random_device{}());
+    std::shuffle(pool.begin(), pool.end(), rng);   // ties among the oldest broken at random
+    // The oldest Deep Check first; never deep-checked oldest of all ("" sorts first).
+    auto last_deep = [&](const Entry& e) {
+        auto it = deep.find(e.sealed);
+        return it == deep.end() ? std::string() : it->second.at;
+    };
+    std::stable_sort(pool.begin(), pool.end(), [&](const Entry& a, const Entry& b) { return last_deep(a) < last_deep(b); });
+    const std::size_t oldest = (n + 1) / 2;
+    std::vector<Entry> out(pool.begin(), pool.begin() + static_cast<std::ptrdiff_t>(oldest));
+    std::vector<Entry> rest(pool.begin() + static_cast<std::ptrdiff_t>(oldest), pool.end());
+    std::shuffle(rest.begin(), rest.end(), rng);
+    for (std::size_t i = 0; i < n - oldest; ++i) out.push_back(std::move(rest[i]));
+    return out;
+}
+
+fs::path spot_file() { return prefs::file().parent_path() / "spot-check.json"; }
+
+Spot last_spot() {
+    Spot s;
+    try {
+        std::ifstream in(spot_file());
+        if (!in) return s;
+        const auto j = nlohmann::json::parse(in);
+        s.at = j.value("at", std::string());
+        s.items = j.value("items", std::size_t{0});
+        s.ok = j.value("ok", std::size_t{0});
+        s.bad = j.value("bad", std::size_t{0});
+        s.reminded_at = j.value("reminded_at", std::string());
+        if (!s.at.empty() && !parse_iso(s.at)) s.at.clear();
+    } catch (const std::exception&) {
+        return Spot{};
+    }
+    return s;
+}
+
+void save_spot(const Spot& s) {
+    nlohmann::json j{{"at", s.at}, {"items", s.items}, {"ok", s.ok}, {"bad", s.bad}, {"reminded_at", s.reminded_at}};
+    const fs::path f = spot_file();
+    std::error_code ec;
+    fs::create_directories(f.parent_path(), ec);
+    const fs::path part = f.string() + ".part";
+    {
+        std::ofstream out(part, std::ios::trunc);
+        out << j.dump(2) << "\n";
+        if (!out) throw std::runtime_error("could not write " + part.string());
+    }
+    fs::rename(part, f, ec);
+    if (ec) throw std::runtime_error("could not write " + f.string() + ": " + ec.message());
+}
+
+bool spot_due(const Spot& s, std::time_t now, int every_days) {
+    if (every_days <= 0) return false;
+    const std::time_t at = parse_iso(s.at);
+    if (!at || at > now + 86400) return true;   // never -- or a date from a wrong clock
+    return now - at >= static_cast<std::time_t>(every_days) * 86400;
+}
+
+bool spot_remind(const Spot& s, std::time_t now, int every_days) {
+    if (!spot_due(s, now, every_days)) return false;
+    const std::time_t r = parse_iso(s.reminded_at);
+    return !r || r > now || now - r >= 86400;
 }
 
 }  // namespace samson::catalog::health

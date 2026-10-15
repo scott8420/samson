@@ -1,3 +1,4 @@
+#include "OriginalsPage.hpp"
 #include "Shell.hpp"
 #include "PreferencesWindow.hpp"
 #include "prefs/Settings.hpp"
@@ -340,6 +341,7 @@ bool Shell::on_close_request_shell() {  // handler
     if (m_catalog && m_catalog->busy()) what = "The catalog is unlocking or opening a file. Stopping leaves nothing half-made.";
     if (m_health && m_health->busy()) what = "Health is checking. Stopping keeps the results so far.";
     if (m_containers && m_containers->busy()) what = "A container is being made, opened, locked or grown. Stopping removes a half-made one; the others finish their step first.";
+    if (m_originals && m_originals->busy()) what = "Originals is reading, copying, sealing or moving. Stopping finishes the one in hand; nothing is left half-moved.";
     auto dlg = Gtk::AlertDialog::create("Something is still running");
     dlg->set_detail(what);
     dlg->set_buttons({"Keep Working", "Stop and Quit"});
@@ -355,6 +357,7 @@ bool Shell::on_close_request_shell() {  // handler
         if (m_catalog) m_catalog->stop_run();
         if (m_health) m_health->stop_run();
         if (m_containers) m_containers->stop_run();
+        if (m_originals) m_originals->stop_run();
         m_runner.cancel();
         banner("Stopping… Samson closes when the current step ends.", "warning");
         if (auto lg = log::get(log::Area::App)) lg->info("stop and quit");

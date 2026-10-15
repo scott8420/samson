@@ -20,6 +20,11 @@
 #include <functional>
 #include <iostream>
 #include <sstream>
+#include <set>
+#include <map>
+#include <ctime>
+#include <cstdlib>
+#include <iterator>
 
 namespace c = samson::catalog;
 namespace v = samson::vault;
@@ -502,6 +507,73 @@ int main() {
         check("quick: an empty keyring cannot pass a file", !h::quick(e, {}).ok);
         std::atomic<bool> stop{true};
         check("deep: stopped says so", h::deep(e, *kb, {}, &stop).note == "stopped");
+    }
+
+    // ── the monthly spot check (s016, M10 CP4) ─────────────────────────────
+    std::cout << "spot check\n";
+    {
+        namespace h = c::health;
+        ::setenv("XDG_CONFIG_HOME", (T / "config").c_str(), 1);   // never the real ~/.config
+        std::vector<c::Entry> items;
+        for (int i = 0; i < 20; ++i) {
+            c::Entry e;
+            e.id = "id" + std::to_string(i);
+            e.name = "item" + std::to_string(i);
+            e.sealed = "/x/item" + std::to_string(i) + ".smsn";
+            items.push_back(e);
+        }
+        std::map<std::string, c::Check> deep;
+        // 16 of the 20 deep-checked (dates spread); item0..3 never.
+        for (int i = 4; i < 20; ++i)
+            deep[items[i].sealed] = {items[i].sealed, "2026-0" + std::to_string(1 + (i % 9)) + "-01T00:00:00Z", "deep", true, "ok"};
+        const auto p1 = h::spot_pick(items, deep, 5, 42);
+        check("spot: picks 5 of 20", p1.size() == 5);
+        std::set<std::string> names;
+        for (const auto& e : p1) names.insert(e.sealed);
+        check("spot: no item twice", names.size() == 5);
+        int never = 0;
+        for (const auto& e : p1) if (!deep.count(e.sealed)) ++never;
+        check("spot: the never-deep-checked come first (at least 3 of the 5)", never >= 3);
+        check("spot: the same seed picks the same", h::spot_pick(items, deep, 5, 42).front().sealed == p1.front().sealed);
+        bool varies = false;
+        for (std::uint64_t sd = 1; sd < 40 && !varies; ++sd) {
+            std::set<std::string> other;
+            for (const auto& e : h::spot_pick(items, deep, 5, sd)) other.insert(e.sealed);
+            varies = other != names;
+        }
+        check("spot: another seed can pick others (random)", varies);
+        check("spot: asked for more than there are -> all, once", h::spot_pick(items, deep, 50, 1).size() == 20);
+        auto twice = items; twice.push_back(items[0]);
+        check("spot: one sealed place counted once", h::spot_pick(twice, deep, 100, 1).size() == 20);
+        check("spot: nothing to pick from", h::spot_pick({}, deep, 5, 1).empty());
+
+        const std::time_t now = std::time(nullptr);
+        check("spot: never done -> due", h::spot_due(h::last_spot(), now, 30));
+        check("spot: never done, 0 days -> never due", !h::spot_due(h::last_spot(), now, 0));
+        h::Spot sp;
+        sp.at = c::now_iso();
+        sp.items = 5; sp.ok = 5;
+        h::save_spot(sp);
+        const auto back = h::last_spot();
+        check("spot: saved and read back", back.at == sp.at && back.items == 5 && back.ok == 5 && back.bad == 0);
+        check("spot: done today -> not due", !h::spot_due(back, now, 30));
+        check("spot: 30 days later -> due", h::spot_due(back, now + 30 * 86400, 30));
+        check("spot: due -> remind", h::spot_remind(back, now + 31 * 86400, 30));
+        auto rem = back; rem.reminded_at = c::now_iso();
+        check("spot: reminded today -> not again today", !h::spot_remind(rem, now + 3600, 0) && !h::spot_remind(rem, now + 3600, 1) );
+        auto rem2 = back; rem2.at = "2000-01-01T00:00:00Z"; rem2.reminded_at = c::now_iso();
+        check("spot: reminded an hour ago -> quiet", !h::spot_remind(rem2, now + 3600, 30));
+        check("spot: reminded yesterday -> again", h::spot_remind(rem2, now + 86400 + 60, 30));
+        auto fut = back; fut.at = "2099-01-01T00:00:00Z";
+        check("spot: a date from a wrong clock -> due", h::spot_due(fut, now, 30));
+        { std::ofstream(h::spot_file()) << "{ not json"; }
+        check("spot: a broken file reads as never", h::last_spot().at.empty());
+        std::ifstream raw;
+        h::save_spot(sp);
+        raw.open(h::spot_file());
+        const std::string txt((std::istreambuf_iterator<char>(raw)), std::istreambuf_iterator<char>());
+        check("spot: the file holds counts and dates, no name", txt.find("/x/") == std::string::npos && txt.find(".smsn") == std::string::npos && txt.find("\"ok\"") != std::string::npos);
+        ::unsetenv("XDG_CONFIG_HOME");
     }
 
     fs::remove_all(T);

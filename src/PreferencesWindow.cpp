@@ -227,6 +227,23 @@ PreferencesWindow::PreferencesWindow(Gtk::Window& parent, Host host) : m_host(st
         });
         m_refresh.push_back([this, due] { due->set_value(m_s.due_days); });
         row(*g2, "Due for a check after (days)", "not checked this long -> amber", *due);
+        // s016 (M10 CP4): the monthly spot check.
+        auto* every = Gtk::make_managed<Gtk::SpinButton>(Gtk::Adjustment::create(30, 0, 3650, 1, 7));
+        every->set_name("prefs.spot_days");
+        every->set_valign(Gtk::Align::CENTER);
+        every->signal_value_changed().connect([this, every] {
+            if (!m_loading) save([&](Settings& s) { s.spot_days = every->get_value_as_int(); }, true);
+        });
+        m_refresh.push_back([this, every] { every->set_value(m_s.spot_days); });
+        row(*g2, "Spot check every (days)", "a reminder once it is due; 0 = never remind", *every);
+        auto* many = Gtk::make_managed<Gtk::SpinButton>(Gtk::Adjustment::create(5, 1, 50, 1, 5));
+        many->set_name("prefs.spot_count");
+        many->set_valign(Gtk::Align::CENTER);
+        many->signal_value_changed().connect([this, many] {
+            if (!m_loading) save([&](Settings& s) { s.spot_count = many->get_value_as_int(); }, true);
+        });
+        m_refresh.push_back([this, many] { many->set_value(m_s.spot_count); });
+        row(*g2, "Things in a spot check", "read through with one PIN and a touch", *many);
     }
 
     // ── Originals (s014, M10 CP3a) ───────────────────────────────────────────

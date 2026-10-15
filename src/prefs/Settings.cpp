@@ -64,6 +64,8 @@ Settings load() {
     get(j, "lock_on_screen_lock", s.lock_on_screen_lock);
     get(j, "lease", s.lease);
     get(j, "due_days", s.due_days);
+    get(j, "spot_days", s.spot_days);
+    get(j, "spot_count", s.spot_count);
     get(j, "auto_trash", s.auto_trash);
     get(j, "empty_trash_days", s.empty_trash_days);
     get(j, "mirror_after_seal", s.mirror_after_seal);
@@ -79,6 +81,8 @@ Settings load() {
     const Settings d;
     s.settle_seconds = clamp(s.settle_seconds, 1, 600);
     s.due_days = clamp(s.due_days, 1, 3650);
+    s.spot_days = clamp(s.spot_days, 0, 3650);
+    s.spot_count = clamp(s.spot_count, 1, 50);
     s.empty_trash_days = clamp(s.empty_trash_days, 0, 3650);
     if (s.lease != "day" && s.lease != "week" && s.lease != "month") s.lease = d.lease;
     if (s.style != "system" && s.style != "light" && s.style != "dark") s.style = d.style;
@@ -109,6 +113,8 @@ void save(const Settings& s) {
     j["lock_on_screen_lock"] = s.lock_on_screen_lock;
     j["lease"] = s.lease;
     j["due_days"] = s.due_days;
+    j["spot_days"] = s.spot_days;
+    j["spot_count"] = s.spot_count;
     j["auto_trash"] = s.auto_trash;
     j["empty_trash_days"] = s.empty_trash_days;
     j["mirror_after_seal"] = s.mirror_after_seal;

@@ -71,7 +71,7 @@ SAMSON_CATALOG_DIR=$W/elsewhere $B/samson-cli seal $W/docs/older 2>/dev/null; ec
 SAMSON_CATALOG_DIR=$W/elsewhere $B/samson-cli seal $W/docs/older/old.txt >/dev/null 2>&1
 chk "setup: two seals recorded (inbox)" bash -c "test \$(ls $W/catalog/inbox/*.entry.smsn | wc -l) -eq 2"
 
-HX_CHECK=620; HX_DEEP=700     # Health's Check All / Deep Check in the title bar (s013)
+HX_CHECK=546; HX_DEEP=697     # Health's Check All / Deep Check in the title bar (s013; s016: Spot Check between)
 echo "-- the window: Catalog page, locked --"
 ($B/samson >>$W/app.log 2>&1 &); sleep 3
 shot 00-window

@@ -63,7 +63,8 @@ HealthPage::HealthPage(Host host)
       m_reload("health.reload"),
       m_cancel("health.cancel"),
       m_check("health.check"),
-      m_deep("health.deep") {}
+      m_deep("health.deep"),
+      m_spot("health.spot") {}
 
 HealthPage::~HealthPage() = default;
 
@@ -118,7 +119,9 @@ void HealthPage::build() {  // zone
     help->set_markup("<small><b>Check</b> needs no key: the file is there, whole, and sealed to both YubiKeys and the "
                      "paper key (an archive: every part, size and checksum). <b>Deep Check</b> asks for the YubiKey once "
                      "and reads everything through -- every chunk must be authentic, and a file must match the "
-                     "fingerprint taken when it was sealed. Nothing is written anywhere. Not checked for "
+                     "fingerprint taken when it was sealed. Nothing is written anywhere. <b>Spot Check</b> is the monthly one: "
+                     "a few things picked for you (the longest unread first, the rest at random), read through the same way. "
+                     "A quick check cannot see a file cut exactly between two chunks -- a deep or spot check can. Not checked for "
                      + std::to_string(prefs::load().due_days) + " days = due.</small>");
     help->set_wrap(true);
     help->set_xalign(0.0f);
@@ -146,8 +149,12 @@ void HealthPage::build() {  // zone
     m_deep.set_tool("security-high-symbolic", "Deep Check", "The YubiKey once (PIN, touch) -- reads the picked items through");
     m_deep.add_css_class("suggested-action");
     m_deep.signal_clicked().connect([this] { on_check(true); });
+    m_spot.set_tool("media-playlist-shuffle-symbolic", "Spot Check",
+                    "The monthly spot check: a few things picked at random, read through -- one PIN, one touch");
+    m_spot.signal_clicked().connect([this] { spot(); });
     m_tools_end.append(m_cancel);
     m_tools_end.append(m_check);
+    m_tools_end.append(m_spot);
     m_tools_end.append(m_deep);
     shown();
 }
@@ -214,7 +221,8 @@ void HealthPage::repaint() {  // helper
     m_summary.set_markup(!open ? "<b>Locked</b> -- the catalog is closed"
                                : "<b>" + std::to_string(m_rows.size()) + " items</b>  ·  " + std::to_string(fine) + " fine  ·  " +
                                      std::to_string(due) + " due  ·  " + std::to_string(bad) +
-                                     (bad == 1 ? " problem" : " problems"));
+                                     (bad == 1 ? " problem" : " problems") + "\n<small>" +
+                                     Glib::Markup::escape_text(spot_line()) + "</small>");
     m_painting = false;
     update_buttons();
     if (m_host.changed) m_host.changed();
@@ -238,6 +246,7 @@ void HealthPage::update_buttons() {  // helper
     m_deep.set_tooltip_text(n ? "The YubiKey once (PIN, touch) -- read the picked items through"
                               : "Pick items first (Select All picks every one)");
     m_deep.set_sensitive(idle && n > 0);
+    m_spot.set_sensitive(idle && !m_rows.empty());
     m_select_all.set_sensitive(!m_running && !m_rows.empty());
     m_reload.set_sensitive(!m_running);
     m_list.set_sensitive(!m_running);
@@ -265,14 +274,47 @@ void HealthPage::on_check(bool deep) {  // handler
     for (const auto& r : m_rows)
         if (all || m_sel.count(r.item.sealed)) items.push_back(r.item);
     if (items.empty()) return;
-    if (!deep) { run(std::move(items), false); return; }
-    m_host.unlock([this, items = std::move(items)]() mutable { run(std::move(items), true); });
+    if (!deep) { run(std::move(items), false, false); return; }
+    m_host.unlock([this, items = std::move(items)]() mutable { run(std::move(items), true, false); });
 }
 
-void HealthPage::run(std::vector<cat::Entry> items, bool deep) {  // helper: on the Runner
+void HealthPage::spot() {  // handler: the monthly spot check (s016, M10 CP4)
+    if (m_running) return;
+    if (!(m_host.catalog && m_host.catalog())) { status("Unlock the catalog first -- the spot check picks from it.", "warning"); return; }
+    if (m_rows.empty()) { status("Nothing in the catalog to spot check yet.", "dim-label"); return; }
+    std::vector<cat::Entry> all;
+    std::map<std::string, cat::Check> deep;
+    for (const auto& r : m_rows) {
+        all.push_back(r.item);
+        if (r.deep) deep[r.item.sealed] = *r.deep;
+    }
+    auto items = hl::spot_pick(all, deep, static_cast<std::size_t>(prefs::load().spot_count));
+    m_host.unlock([this, items = std::move(items)]() mutable {
+        if (m_running) return;
+        // Show which were picked: they are the selection while it runs (only
+        // once the PIN was given -- a cancelled PIN leaves Scott's own picks).
+        m_sel.clear();
+        for (const auto& e : items) m_sel.insert(e.sealed);
+        repaint();
+        run(std::move(items), true, true);
+    });
+}
+
+std::string HealthPage::spot_line() const {
+    const auto sp = hl::last_spot();
+    const int every = prefs::load().spot_days;
+    if (sp.at.empty()) return every > 0 ? "Spot check: never yet -- due" : "Spot check: never yet";
+    std::string t = "Last spot check " + ago(sp.at) + ": " + std::to_string(sp.ok) + " of " + std::to_string(sp.items) + " fine";
+    if (sp.bad) t += ", " + std::to_string(sp.bad) + (sp.bad == 1 ? " problem" : " problems");
+    if (hl::spot_due(sp, std::time(nullptr), every)) t += " -- due again";
+    return t;
+}
+
+void HealthPage::run(std::vector<cat::Entry> items, bool deep, bool spot) {  // helper: on the Runner
     if (m_host.other_busy && m_host.other_busy()) { status("Busy -- wait for the other run to finish.", "warning"); return; }
     const vault::Identity* id = deep && m_host.identity ? m_host.identity() : nullptr;
     if (deep && !id) return;
+    m_run_spot = spot;   // s016 (review): set only once the run really starts
     // Items in a container or an archive the catalog lists by a place:
     // a full item list goes to the worker; the catalog stays on this thread.
     std::vector<vault::Recipient> rs = m_host.recipients ? m_host.recipients() : std::vector<vault::Recipient>{};
@@ -306,7 +348,8 @@ void HealthPage::run(std::vector<cat::Entry> items, bool deep) {  // helper: on 
     m_progress.set_visible(true);
     m_progress.set_fraction(0.0);
     m_progress.set_text("0 of " + std::to_string(items.size()));
-    status(deep ? "Deep check: reading each item through…" : "Checking…", "dim-label");
+    status(m_run_spot ? "Spot check: reading " + std::to_string(items.size()) + " picked items through…"
+                      : deep ? "Deep check: reading each item through…" : "Checking…", "dim-label");
     update_buttons();
     if (auto lg = log::get(log::Area::Jobs)) lg->info("health: {} check of {} item(s)", deep ? "deep" : "quick", items.size());
     core::Runner* runner = m_host.runner;
@@ -355,16 +398,26 @@ void HealthPage::on_event(const core::RunEvent& e) {  // helper
             m_running = false;
             m_progress.set_visible(false);
             const bool stopped = m_stop && *m_stop;
+            // s016: the spot check's date and counts (no names) -- only a run that finished.
+            if (m_run_spot && e.type == T::Finished && !stopped && m_tally && m_tally->done) {
+                hl::Spot sp = hl::last_spot();
+                sp.at = cat::now_iso();
+                sp.items = m_tally->done;
+                sp.ok = m_tally->ok;
+                sp.bad = m_tally->bad;
+                try { hl::save_spot(sp); } catch (const std::exception&) { ++m_tally->unrecorded; }
+            }
             const auto t = m_tally ? *m_tally : Tally{};
             const std::string moved = t.trashed ? "  " + std::to_string(t.trashed) + " original" + (t.trashed == 1 ? "" : "s") +
                                                       " passed every check and went to Samson Trash." : "";
+            const char* what = m_run_spot ? " spot-checked: all authentic." : m_run_deep ? " read through: all authentic." : " checked: all whole.";
             if (e.type == T::Failed) status("The check stopped: " + e.msg, "error");
             else if (t.bad) status(std::to_string(t.ok) + " fine, " + std::to_string(t.bad) + " with a problem -- " + t.last_bad + moved, "warning");
-            else status((stopped ? "Stopped. " : "") + std::to_string(t.ok) + (t.ok == 1 ? " item" : " items") +
-                            (m_run_deep ? " read through: all authentic." : " checked: all whole.") + moved, "success");
+            else status((stopped ? "Stopped. " : "") + std::to_string(t.ok) + (t.ok == 1 ? " item" : " items") + what + moved, "success");
             if (t.trashed && m_host.changed) m_host.changed();   // the Trash page's count
             if (t.unrecorded) status(std::to_string(t.unrecorded) + " result(s) could not be written to the catalog.", "warning");
-            if (auto lg = log::get(log::Area::Jobs)) lg->info("health: {} done -- {} ok, {} problem(s)", m_run_deep ? "deep" : "quick", t.ok, t.bad);
+            if (auto lg = log::get(log::Area::Jobs)) lg->info("health: {} done -- {} ok, {} problem(s)", m_run_spot ? "spot" : m_run_deep ? "deep" : "quick", t.ok, t.bad);
+            m_run_spot = false;
             if (m_host.task_ended) m_host.task_ended();
             shown();
             break;
@@ -383,6 +436,7 @@ std::string HealthPage::summary() const {
     }
     if (bad) return std::to_string(bad) + (bad == 1 ? " problem" : " problems");
     if (due) return std::to_string(due) + " due for a check";
+    if (!m_rows.empty() && hl::spot_due(hl::last_spot(), std::time(nullptr), prefs::load().spot_days)) return "Spot check due";
     return m_rows.empty() ? "Nothing yet" : "All fine";
 }
 
@@ -390,6 +444,7 @@ widgets::Dot HealthPage::dot() const {
     if (!(m_host.catalog && m_host.catalog()) || m_rows.empty()) return widgets::Dot::Off;
     for (const auto& r : m_rows)
         if (r.st != hl::State::Fine) return widgets::Dot::Warn;
+    if (hl::spot_due(hl::last_spot(), std::time(nullptr), prefs::load().spot_days)) return widgets::Dot::Warn;
     return widgets::Dot::On;
 }
 

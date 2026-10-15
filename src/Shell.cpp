@@ -1,5 +1,6 @@
 #include "Shell.hpp"
 #include "TrashPage.hpp"
+#include "OriginalsPage.hpp"
 #include "PaperKeyDialog.hpp"
 #include "KeysHelp.hpp"
 #include "KeyGuide.hpp"
@@ -67,6 +68,7 @@ Shell::~Shell() {
     if (m_catalog) m_catalog->stop_run();
     if (m_health) m_health->stop_run();
     if (m_containers) m_containers->stop_run();   // a container being made is removed
+    if (m_originals) m_originals->stop_run();     // s016: between items; nothing half-moved
     m_runner.cancel();
     m_runner.join();   // the worker may hold m_identity: stop it first
 }
@@ -80,6 +82,7 @@ void Shell::build_ui() {
     build_keys_page();   // zone
     build_catalog_page(); // zone (M8; s013: under Library in the sidebar)
     build_health_page();  // zone (s013, M9 CP4: under Library, after Catalog)
+    build_originals_page();   // zone (s016, M10 CP4: under Library, before Trash)
     build_trash_page();   // zone (s014, M10 CP3a: under Library, after Health)
     bind_actions();      // bindings
     watch_screen_lock(); // bindings

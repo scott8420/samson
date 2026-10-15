@@ -47,6 +47,10 @@ public:
     bool busy() const { return m_running; }
     void refresh() { update_buttons(); }
     void stop_run() { if (m_stop) *m_stop = true; }
+    // s016 (M10 CP4): the monthly spot check -- a few things picked
+    // (catalog::health::spot_pick), read through with one PIN + touch.
+    void spot();
+    std::string spot_line() const;               // "Last spot check 12 days ago: 5 of 5 fine" / "never"
 
     Gtk::Box& tools_start() { return m_tools_start; }
     Gtk::Box& tools_end() { return m_tools_end; }
@@ -63,7 +67,7 @@ private:
     void on_check(bool deep);
     void on_select_all();
     void on_cancel();
-    void run(std::vector<catalog::Entry> items, bool deep);
+    void run(std::vector<catalog::Entry> items, bool deep, bool spot);
     void repaint();
     void update_buttons();
     void status(const std::string& text, const char* css);
@@ -82,6 +86,7 @@ private:
     widgets::Tool           m_cancel;
     widgets::Tool           m_check;
     widgets::Tool           m_deep;
+    widgets::Tool           m_spot;              // s016
     Gtk::Box                m_tools_start{Gtk::Orientation::HORIZONTAL, 2};
     Gtk::Box                m_tools_end{Gtk::Orientation::HORIZONTAL, 2};
 
@@ -90,6 +95,7 @@ private:
     bool                    m_painting = false;
     bool                    m_running = false;
     bool                    m_run_deep = false;
+    bool                    m_run_spot = false;  // s016: this run is the spot check
     std::shared_ptr<std::atomic<bool>> m_stop;
     struct Tally { std::size_t done = 0, ok = 0, bad = 0, total = 0, unrecorded = 0, trashed = 0; std::uint64_t trashed_bytes = 0; std::string last_bad; };
     std::shared_ptr<Tally>  m_tally;

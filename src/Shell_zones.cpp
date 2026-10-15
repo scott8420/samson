@@ -1,5 +1,6 @@
 #include "Shell.hpp"
 #include "TrashPage.hpp"
+#include "OriginalsPage.hpp"
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
@@ -238,7 +239,7 @@ void Shell::build_containers_page() {  // zone: Containers (M5)
     // s013 (review): ANY run holds the one Runner -- another page's too (it
     // used to be only a Files run, and a second task joined the first on
     // the UI thread and took over its events).
-    h.other_busy = [this] { return m_runner.running(); };
+    h.other_busy = [this] { return busy_now(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_containers->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
@@ -259,7 +260,7 @@ void Shell::build_archive_page() {  // zone: the Archive page
     // s013 (review): ANY run holds the one Runner -- another page's too (it
     // used to be only a Files run, and a second task joined the first on
     // the UI thread and took over its events).
-    h.other_busy = [this] { return m_runner.running(); };
+    h.other_busy = [this] { return busy_now(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_archive->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
@@ -278,7 +279,7 @@ void Shell::build_restore_page() {  // zone: Check & Restore
     // s013 (review): ANY run holds the one Runner -- another page's too (it
     // used to be only a Files run, and a second task joined the first on
     // the UI thread and took over its events).
-    h.other_busy = [this] { return m_runner.running(); };
+    h.other_busy = [this] { return busy_now(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_restore->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
@@ -298,7 +299,7 @@ void Shell::build_catalog_page() {  // zone: Catalog (M8, s012)
     // s013 (review): ANY run holds the one Runner -- another page's too (it
     // used to be only a Files run, and a second task joined the first on
     // the UI thread and took over its events).
-    h.other_busy = [this] { return m_runner.running(); };
+    h.other_busy = [this] { return busy_now(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_catalog->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
@@ -312,13 +313,32 @@ void Shell::build_catalog_page() {  // zone: Catalog (M8, s012)
     add_page(*m_catalog, "catalog", "Catalog", m_catalog->tools_start(), m_catalog->tools_end());
 }
 
+void Shell::build_originals_page() {  // zone: Originals (s016, M10 CP4)
+    OriginalsPage::Host h;
+    h.runner = &m_runner;
+    h.wake = [this] { m_dispatch.emit(); };
+    h.other_busy = [this] { return busy_now(); };
+    h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_originals->on_event(e); }; update_actions(); };
+    h.task_ended = [this] { m_sink = nullptr; update_actions(); };
+    h.recipients = [this] { return m_ring.recipients(); };
+    h.catalog = [this] { return m_catalog ? m_catalog->catalog() : nullptr; };
+    h.show_catalog = [this] { on_side_pick("catalog", ""); };
+    h.spot_check = [this] { on_side_pick("health", ""); if (m_health) m_health->spot(); };
+    h.spot_line = [this] { return m_health ? m_health->spot_line() : std::string(); };
+    h.open_container = [this](const std::string& f) { open_container(f); };
+    h.changed = [this] { if (m_trash) m_trash->shown(); queue_sidebar(); refresh_info(); };
+    m_originals = std::make_unique<OriginalsPage>(std::move(h));
+    m_originals->build();
+    add_page(*m_originals, "originals", "Originals", m_originals->tools_start(), m_originals->tools_end());
+}
+
 void Shell::build_trash_page() {  // zone: Samson Trash (s014, M10 CP3a)
     TrashPage::Host h;
-    h.changed = [this] { queue_sidebar(); refresh_info(); };
+    h.changed = [this] { if (m_originals) m_originals->expire(); queue_sidebar(); refresh_info(); };
     // s015 (M10 CP3b): File Them runs on the one Runner (copies can be big).
     h.runner = &m_runner;
     h.wake = [this] { m_dispatch.emit(); };
-    h.other_busy = [this] { return m_runner.running(); };
+    h.other_busy = [this] { return busy_now(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_trash->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.recipients = [this] { return m_ring.recipients(); };
@@ -337,7 +357,7 @@ void Shell::build_health_page() {  // zone: Health (s013, M9 CP4)
     // s013 (review): ANY run holds the one Runner -- another page's too (it
     // used to be only a Files run, and a second task joined the first on
     // the UI thread and took over its events).
-    h.other_busy = [this] { return m_runner.running(); };
+    h.other_busy = [this] { return busy_now(); };
     h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_health->on_event(e); }; update_actions(); };
     h.task_ended = [this] { m_sink = nullptr; update_actions(); };
     h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
@@ -345,7 +365,11 @@ void Shell::build_health_page() {  // zone: Health (s013, M9 CP4)
     h.recipients = [this] { return m_ring.recipients(); };
     h.catalog = [this] { return m_catalog ? m_catalog->catalog() : nullptr; };
     h.show_catalog = [this] { on_side_pick("catalog", ""); };
-    h.changed = [this] { if (m_trash) m_trash->shown(); queue_sidebar(); };   // s014: a deep check may fill Samson Trash
+    h.changed = [this] {   // s014: a deep check may fill Samson Trash; s016: and change the Originals verdicts
+        if (m_trash) m_trash->shown();
+        if (m_originals) m_originals->expire();
+        queue_sidebar();
+    };
     m_health = std::make_unique<HealthPage>(std::move(h));
     m_health->build();
     add_page(*m_health, "health", "Health", m_health->tools_start(), m_health->tools_end());

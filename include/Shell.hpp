@@ -59,6 +59,7 @@ class RestorePage;
 class CatalogPage;
 class HealthPage;
 class TrashPage;
+class OriginalsPage;
 class ContainersPage;
 class PaperKeyDialog;
 class KeysHelp;
@@ -92,6 +93,7 @@ private:
     void build_restore_page();                   // category: zone: Check & Restore (RestorePage)
     void build_containers_page();                // category: zone: Containers (ContainersPage, M5)
     void build_catalog_page();                   // category: zone: Catalog (CatalogPage, M8)
+    void build_originals_page();                 // category: zone: Originals (s016, M10 CP4)
     void build_trash_page();                     // category: zone: Samson Trash (s014, M10 CP3a)
     void build_health_page();                    // category: zone: Health (HealthPage, M9 CP4)
     void watch_screen_lock();                    // category: bindings: lock containers when the screen locks
@@ -243,6 +245,10 @@ private:
     bool             m_quitting = false;     // Stop and Quit chosen: close when the run has stopped
     // While a page's task runs, its events go to that page (Archive, Restore).
     std::function<void(const core::RunEvent&)> m_sink;
+    // s016 (review): a run is over only when its Finished has been drained --
+    // the worker clears running() first, and a page starting in that gap
+    // would take the other page's events.
+    bool busy_now() const { return m_runner.running() || static_cast<bool>(m_sink); }
     bool             m_opened_any = false;
     std::filesystem::path m_open_dir;
 
@@ -275,6 +281,7 @@ private:
     std::unique_ptr<ContainersPage>  m_containers;
     std::unique_ptr<CatalogPage>     m_catalog;
     std::unique_ptr<HealthPage>      m_health;
+    std::unique_ptr<OriginalsPage>   m_originals; // s016 (M10 CP4): kept originals and their verdicts
     std::unique_ptr<TrashPage>       m_trash;     // s014 (M10 CP3a): Samson Trash
     unsigned                         m_screen_sub = 0;     // org.gnome.ScreenSaver ActiveChanged
     bool                             m_leave_open = false; // quit chosen with a container that would not lock

@@ -14,9 +14,13 @@
 #include "catalog/Catalog.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <ctime>
+#include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
+#include <vector>
 
 namespace samson::catalog::health {
 
@@ -31,5 +35,29 @@ Check deep(const Entry& e, const vault::Identity& id, const std::function<void(s
 enum class State { Fine, Due, Problem };
 State state(const std::optional<Check>& last, std::time_t now, int due_days = kStaleDays);   // s014: Preferences
 std::time_t parse_iso(const std::string& iso);   // "YYYY-MM-DDTHH:MM:SSZ" -> unix; 0 if not that
+
+// ── the monthly spot check (s016, M10 CP4) ──────────────────────────────────
+// One PIN + touch; a few sealed things read through in memory (deep(), so
+// nothing is written). The pick: half (rounded up) from those whose last
+// Deep Check is oldest -- never deep-checked first -- so month by month
+// every item is read; the rest at random from what is left. Archives count.
+// `seed` makes the pick repeatable for tests; 0 = a fresh random seed.
+std::vector<Entry> spot_pick(const std::vector<Entry>& items, const std::map<std::string, Check>& deep, std::size_t n,
+                             std::uint64_t seed = 0);
+
+// The last spot check, kept beside settings.json (spot-check.json) -- a date
+// and counts, never a name. samsond reads it to remind; no catalog needed.
+struct Spot {
+    std::string at;               // ISO 8601 UTC, "" = never
+    std::size_t items = 0, ok = 0, bad = 0;
+    std::string reminded_at;      // samsond's last reminder
+};
+std::filesystem::path spot_file();
+Spot last_spot();                 // never throws; a missing / broken file = never
+void save_spot(const Spot& s);    // throws std::runtime_error, plain words
+// Due: never done, or `every_days` since the last (0 = never due).
+bool spot_due(const Spot& s, std::time_t now, int every_days);
+// Remind (samsond): due, and not reminded in the last day.
+bool spot_remind(const Spot& s, std::time_t now, int every_days);
 
 }  // namespace samson::catalog::health

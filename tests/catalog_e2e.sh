@@ -261,6 +261,32 @@ expect_fail "search after Lock All: locked" S catalog search dropped
 kill -TERM $d; wait $d || true
 unset SAMSON_HOT_DIR
 
+echo "-- s016: the monthly spot check (CLI) and samsond's reminder --"
+echo 123456 | "$cli" --module "$mod" --keyring "$ring" catalog unlock --for day >/dev/null 2>&1
+expect "catalog spot --count 2 (PIN once)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' catalog spot --count 2"
+has "spot check: 2 read through" "spot: two things read through, said so"
+spot="$XDG_CONFIG_HOME/samson/spot-check.json"
+grep -q '"items": 2' "$spot" && ok "spot-check.json: 2 items, dated" || { bad "spot-check.json written"; cat "$spot"; }
+! grep -qa "Return_Final\|aunt\|minutes\|Receipts" "$spot" && ok "spot-check.json: no names" || bad "spot-check.json names a file"
+notes="$w/spot-notes"; rm -f "$notes"
+spotd() { SAMSON_NOTIFY_LOG="$notes" timeout 3 "$build/samsond" --keyring "$ring" --settle 300 </dev/null >/dev/null 2>>"$w/spot-d.log" || true; }
+spotd
+! grep -q "spot check" "$notes" 2>/dev/null && ok "samsond: just spot-checked -> no reminder" || bad "samsond reminded right after a spot check"
+printf '{"at": "2000-01-01T00:00:00Z", "items": 2, "ok": 2, "bad": 0, "reminded_at": ""}\n' > "$spot"
+spotd
+[[ $(grep -c "monthly spot check" "$notes" 2>/dev/null) == 1 ]] && ok "samsond: overdue -> one reminder" || { bad "samsond: overdue -> one reminder"; cat "$notes" 2>/dev/null; }
+grep -q '"reminded_at": "20' "$spot" && grep -q '"at": "2000' "$spot" && ok "the reminder is noted (the spot date kept)" || { bad "reminder noted"; cat "$spot"; }
+spotd
+[[ $(grep -c "monthly spot check" "$notes") == 1 ]] && ok "samsond restarted the same day: no second reminder" || bad "a second reminder the same day"
+printf '{"at": "2000-01-01T00:00:00Z", "items": 2, "ok": 2, "bad": 0, "reminded_at": ""}\n' > "$spot"
+cp "$XDG_CONFIG_HOME/samson/settings.json" "$w/settings.keep" 2>/dev/null || echo '{}' > "$w/settings.keep"
+python3 -I -c "import json,sys; p=sys.argv[1]; j=json.load(open(p)) if open(p).read().strip() else {}; j['spot_days']=0; json.dump(j,open(p,'w'))" "$w/settings.keep"
+cp "$w/settings.keep" "$XDG_CONFIG_HOME/samson/settings.json"
+spotd
+[[ $(grep -c "monthly spot check" "$notes") == 1 ]] && ok "spot_days 0: never reminds" || bad "spot_days 0 still reminded"
+S settings get spot_days >"$w/out" 2>&1; has "^0" "settings get spot_days: 0"
+! grep -q "Return_Final\|aunt" "$w/spot-d.log" && ok "samsond's log names no file" || bad "samsond's log names a file"
+
 echo "-- no GNOME Keyring --"
 DBUS_SESSION_BUS_ADDRESS=unix:path=$w/nobus "$cli" --module "$mod" --keyring "$ring" catalog status </dev/null >"$w/out" 2>&1 || true
 has "GNOME Keyring did not answer" "status without a keyring: says so"

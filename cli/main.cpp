@@ -88,7 +88,7 @@ struct Args {
 
 Args parse(int argc, char** argv) {
     static const std::set<std::string> with_value = {"--keyring", "--module", "--serial", "--label", "-o",
-                                                     "--outbox", "--part-size", "--size", "--for", "--older"};
+                                                     "--outbox", "--part-size", "--size", "--for", "--older", "--count"};
     Args a;
     for (int i = 1; i < argc; ++i) {
         std::string s = argv[i];
@@ -1065,6 +1065,45 @@ int catalog_check(Ctx& c, const Args& a) {
     return bad ? 1 : 0;
 }
 
+// s016 (M10 CP4): the monthly spot check -- a few sealed things, picked
+// (the longest unread first, the rest at random), read through with ONE
+// key: every chunk authentic, a file's fingerprint as sealed. Recorded as
+// deep checks in the catalog; the date and counts in spot-check.json.
+int catalog_spot(Ctx& c, const Args& a) {
+    const auto p = cat::default_paths();
+    const auto k = cat::load_key(p);
+    const v::Identity* reader = catalog_reader(c, a, k);
+    const int count = a.flag("--count") ? std::atoi(a.get("--count").c_str()) : samson::prefs::load().spot_count;
+    std::vector<cat::Entry> items;
+    {
+        auto db = cat::Catalog::open(p, *reader, c.ring.recipients());
+        items = cat::health::spot_pick(db.items(), db.last_checks(true), static_cast<std::size_t>(std::max(1, count)));
+    }
+    if (items.empty()) { std::cout << "nothing in the catalog to spot check\n"; return 0; }
+    const v::Identity* id = (a.flag("--recovery") || a.flag("--yubikey")) ? reader : opening_identities(c, false)[0];
+    std::size_t ok = 0, bad = 0;
+    for (const auto& e : items) {
+        const auto r = cat::health::deep(e, *id);
+        (r.ok ? ok : bad)++;
+        std::cout << (r.ok ? "ok      " : "PROBLEM ") << e.name << "  -- " << r.note << "\n";
+        if (const auto why = cat::record_check(p, r, c.ring.recipients()); !why.empty())
+            std::cout << "note    not recorded in the catalog: " << why << "\n";
+    }
+    cat::health::Spot sp = cat::health::last_spot();
+    sp.at = cat::now_iso();
+    sp.items = items.size();
+    sp.ok = ok;
+    sp.bad = bad;
+    try { cat::health::save_spot(sp); } catch (const std::exception& e) { std::cout << "note    " << e.what() << "\n"; }
+    if (ok) {   // as a Deep Check: passed -> the gate -> Samson Trash
+        std::set<std::string> checked;
+        for (const auto& e : items) checked.insert(e.sealed);
+        auto_trash_after_deep(c, a, checked);
+    }
+    std::cout << "spot check: " << items.size() << " read through, " << ok << " ok, " << bad << (bad == 1 ? " problem" : " problems") << "\n";
+    return bad ? 1 : 0;
+}
+
 int catalog_peek(Ctx& c, const Args& a) {
     if (a.pos.size() < 3) throw std::runtime_error("catalog peek ID|NAME");
     const auto p = cat::default_paths();
@@ -1335,6 +1374,7 @@ int settings_cmd(const Args& a) {
         {"lock_on_quit", s.lock_on_quit ? "true" : "false"},
         {"lock_on_screen_lock", s.lock_on_screen_lock ? "true" : "false"},
         {"lease", s.lease},                            {"due_days", std::to_string(s.due_days)},
+        {"spot_days", std::to_string(s.spot_days)},     {"spot_count", std::to_string(s.spot_count)},
         {"auto_trash", s.auto_trash ? "true" : "false"}, {"empty_trash_days", std::to_string(s.empty_trash_days)},
         {"mirror_after_seal", s.mirror_after_seal ? "true" : "false"},
         {"originals_container", s.originals_container},
@@ -1366,6 +1406,7 @@ int usage() {
         "samson-cli hot status | seal PATH...\n"
         "samson-cli catalog status | unlock [--for day|week|month] | lock | search WORD... | list | peek ID|NAME | scan DIR...\n"
         "samson-cli catalog check [--deep] [WORD...]   (s013: Health -- no key; --deep reads through with a YubiKey)\n"
+        "samson-cli catalog spot [--count N]          (s016: the monthly spot check -- a few things read through, one PIN)\n"
         "samson-cli settings [get KEY | path]   (s014: Preferences, as the window saved them)\n"
         "samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised   (s014, M10)\n"
         "samson-cli originals trash | put-back NAME... | delete NAME... [--yes] | empty [--older DAYS] [--yes]   (Samson Trash)\n"
@@ -1425,6 +1466,7 @@ int main(int argc, char** argv) {
             if (sub == "list") return catalog_search(c, a, true);
             if (sub == "peek") return catalog_peek(c, a);
             if (sub == "check") return catalog_check(c, a);
+            if (sub == "spot") return catalog_spot(c, a);
             if (sub == "scan") return catalog_scan(c, a);
             return usage();
         }
