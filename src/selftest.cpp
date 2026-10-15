@@ -23,6 +23,12 @@
 #include "vault/Seal.hpp"
 #include "core/Undo.hpp"
 #include "core/TextMap.hpp"
+#include "core/Recipes.hpp"
+#include <map>
+#include <map>
+#include <regex>
+#include <set>
+#include <set>
 
 #include <algorithm>
 #include <atomic>
@@ -808,6 +814,63 @@ int main() {
             check("ring gate: a write around the door is a stray", x.r.strays() == 1);
         }
         fs::remove_all(dir);
+    }
+
+    // ── s017: the Cheat Sheet's recipes ──────────────────────────────────────
+    {
+        namespace sc2 = samson::core;
+        const auto& rs = sc2::recipes();
+        check("recipes: Scott's eleven", rs.size() == 11, std::to_string(rs.size()));
+        std::set<std::string> pages(sc2::recipe_pages().begin(), sc2::recipe_pages().end());
+        // Every key a recipe names is a real shortcut (as the Keyboard Shortcuts window shows it).
+        std::set<std::string> keys;
+        std::map<std::string, std::string> page_key;   // page -> "Ctrl+9"
+        for (const auto& spec : sc2::shortcut_registry()) {
+            for (const auto& a : spec.accels) {
+                keys.insert(sc2::format_accel(a));
+                if (spec.action.rfind("win.page-", 0) == 0) page_key[spec.action.substr(9)] = sc2::format_accel(a);
+            }
+            if (spec.accels.empty() && !spec.keys.empty()) keys.insert(spec.keys);
+        }
+        const std::regex key_re(R"((Ctrl\+(Shift\+)?[A-Za-z0-9,]+)|\bF[0-9]{1,2}\b)");
+        const std::regex link_key_re(R"(\[[^\]|]*\|([a-z]+)\] \((Ctrl\+[0-9])\))");
+        std::set<std::string> ids, shown;
+        bool markup_ok = true, links_ok = true, keys_ok = true, pair_ok = true, whole = true;
+        std::string why;
+        for (const auto& r : rs) {
+            whole = whole && !r.title.empty() && !r.steps.empty() && !r.why.empty() && !r.pages.empty() && ids.insert(r.id).second;
+            for (const auto& p : r.pages) { if (!pages.count(p)) { links_ok = false; why = r.id + " shown on " + p; } shown.insert(p); }
+            for (const auto& st : r.steps) {
+                std::string bad;
+                sc2::recipe_markup(st, &bad);
+                if (!bad.empty()) { markup_ok = false; why = r.id + ": " + bad; }
+                for (const auto& l : sc2::recipe_links(st))
+                    if (!pages.count(l)) { links_ok = false; why = r.id + " links to " + l; }
+                for (std::sregex_iterator it(st.begin(), st.end(), key_re), e; it != e; ++it)
+                    if (!keys.count(it->str())) { keys_ok = false; why = r.id + " names " + it->str(); }
+                for (std::sregex_iterator it(st.begin(), st.end(), link_key_re), e; it != e; ++it)
+                    if (page_key[(*it)[1].str()] != (*it)[2].str()) { pair_ok = false; why = r.id + ": " + it->str(); }
+            }
+        }
+        check("recipes: each has an id, a title, steps, a why and a page", whole);
+        check("recipes: the markup closes", markup_ok, why);
+        check("recipes: every link names a real page", links_ok, why);
+        check("recipes: every key named is a real shortcut", keys_ok, why);
+        check("recipes: a page link's (Ctrl+N) is that page's", pair_ok, why);
+        check("recipes: every page has its own", shown == pages);
+        {
+            const auto o = sc2::recipes_for("originals");
+            check("recipes: Originals shows 'let originals go' first (its own first, then the shared ones)",
+                  !o.empty() && o[0]->id == "let-go", o.empty() ? "" : o[0]->id);
+            check("recipes: Health shows the spot check first", !sc2::recipes_for("health").empty() && sc2::recipes_for("health")[0]->id == "spot");
+        }
+        check("recipes: markup escapes and links",
+              sc2::recipe_markup("a <b> & [Trash|trash] *Empty* `~/x`") ==
+                  "a &lt;b&gt; &amp; <a href=\"page:trash\">Trash</a> <b>Empty</b> <tt>~/x</tt>");
+        std::string bad;
+        sc2::recipe_markup("*open", &bad);
+        check("recipes: an unclosed marker is caught", !bad.empty());
+        check("recipes: F2 is the Cheat Sheet's key", keys.count("F2") == 1);
     }
 
     std::cout << "-----------------------------------------------\n";

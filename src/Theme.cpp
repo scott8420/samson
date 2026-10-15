@@ -47,7 +47,9 @@ std::string sheet() {
         // The accent: GTK's own suggested buttons and selections wear it too.
         "button.suggested-action { background-image: none; background-color: " + a + "; color: white; }"
         "button.suggested-action:hover { background-color: shade(" + a + ", 1.08); }"
-        "button.suggested-action:disabled { background-color: alpha(" + a + ", 0.45); color: alpha(white, 0.7); }"
+        // s017 (Scott's dark theme: a switched-off Move to Trash looked lit): off
+        // = no accent at all, a faint grey and dim words -- plainly not ready.
+        "button.suggested-action:disabled { background-color: alpha(currentColor, 0.06); color: inherit; opacity: 0.45; }"
         "progressbar > trough > progress { background-color: " + a + "; }"
 
         // The title bar: tools, icon over label (Finder).
@@ -55,8 +57,14 @@ std::string sheet() {
         "button.tool { padding: 3px 8px; min-width: 46px; border-radius: 8px; }"
         "button.tool .tool-label { font-size: 0.78em; }"
         "button.tool.suggested-action { background-color: " + a + "; color: white; }"
-        "button.tool.suggested-action:disabled { background-color: alpha(" + a + ", 0.40); }"
+        "button.tool.suggested-action:disabled { background-color: transparent; color: inherit; opacity: 0.40; }"
         ".title-main { font-weight: bold; }"
+        // s017: the Cheat Sheet (the info panel, F2).
+        "togglebutton.cheat-toggle, button.cheat-toggle { font-size: 0.85em; padding: 2px 8px; }"
+        "button.cheat-toggle:checked { background-color: alpha(" + a + ", 0.18); color: " + a + "; }"
+        ".cheat-section { font-weight: bold; opacity: 0.55; letter-spacing: 0.04em; }"
+        ".cheat-num { opacity: 0.55; font-feature-settings: 'tnum'; }"
+        ".info-panel label > link { color: " + a + "; }"
         ".title-sub  { font-size: 0.82em; opacity: 0.62; }"
 
         // The sidebar: a source list.

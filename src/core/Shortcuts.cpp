@@ -135,6 +135,7 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         // ── View (s013, M9: as Folio -- Ctrl+Shift+B / I) ─────────────────────
         {"View", "win.toggle-sidebar", {"<Ctrl><Shift>b"}, "", "Show / hide the sidebar"},
         {"View", "win.toggle-info", {"<Ctrl><Shift>i"}, "", "Show / hide the info panel"},
+        {"View", "win.cheat-sheet", {"F2"}, "", "Cheat Sheet -- how to do things, in the info panel"},
         {"View", "win.page-files", {"<Ctrl>1"}, "", "Seal & Open"},
         {"View", "win.page-containers", {"<Ctrl>2"}, "", "Containers"},
         {"View", "win.page-archive", {"<Ctrl>3"}, "", "Archive"},

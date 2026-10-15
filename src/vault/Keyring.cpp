@@ -16,6 +16,12 @@ namespace samson::vault {
 namespace fs = std::filesystem;
 using nlohmann::ordered_json;
 
+namespace {
+KeyringHooks& hooks_ref() { static KeyringHooks h; return h; }
+}
+void set_keyring_hooks(KeyringHooks h) { hooks_ref() = std::move(h); }
+const KeyringHooks& keyring_hooks() { return hooks_ref(); }
+
 fs::path Keyring::default_path() {
     if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) return fs::path(x) / "samson" / "keyring.json";
     if (const char* h = std::getenv("HOME"); h && *h) return fs::path(h) / ".config" / "samson" / "keyring.json";
@@ -25,7 +31,11 @@ fs::path Keyring::default_path() {
 Keyring Keyring::load(const fs::path& p) {
     Keyring k;
     std::error_code ec;
-    if (!fs::exists(p, ec)) return k;
+    auto told = [&](const Keyring& r) {
+        if (const auto& h = keyring_hooks().loaded) { try { h(r, p); } catch (...) {} }
+        return r;
+    };
+    if (!fs::exists(p, ec)) return told(k);
     std::ifstream f(p);
     if (!f) throw Error(Errc::Keyring, "cannot read " + p.string());
     try {
@@ -47,7 +57,7 @@ Keyring Keyring::load(const fs::path& p) {
     } catch (const std::exception& e) {
         throw Error(Errc::Keyring, std::string("keyring malformed: ") + e.what());
     }
-    return k;
+    return told(k);
 }
 
 void Keyring::save(const fs::path& p) const {
@@ -73,6 +83,7 @@ void Keyring::save(const fs::path& p) const {
     ::close(fd);
     if (!ok) { fs::remove(tmp); throw Error(Errc::Keyring, "cannot write " + tmp.string()); }
     fs::rename(tmp, p);
+    if (const auto& h = keyring_hooks().saved) { try { h(*this, p); } catch (...) {} }
 }
 
 void Keyring::add(KeyEntry e) {

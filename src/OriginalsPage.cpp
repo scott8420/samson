@@ -12,6 +12,7 @@
 #include <gtkmm/separator.h>
 #include <gtkmm/window.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -169,6 +170,16 @@ void OriginalsPage::build() {
     m_spot_go.set_tooltip_text("Health's monthly spot check: a few sealed things read through -- one PIN, one touch");
     m_spot_go.signal_clicked().connect([this] { if (m_host.spot_check) m_host.spot_check(); });
     append(m_spot_row);
+    // s017 (Scott's screen: the status line sat below the window's bottom
+    // edge): the run's line and its bar sit up here, under the top lines,
+    // where a tall card grid can never push them out of view.
+    m_status.set_xalign(0.0f);
+    m_status.set_wrap(true);
+    m_status.set_visible(false);
+    append(m_status);
+    m_progress.set_show_text(true);
+    m_progress.set_visible(false);
+    append(m_progress);
 
     widgets::setup_grid(m_list, Gtk::SelectionMode::MULTIPLE);
     m_list.signal_selected_children_changed().connect([this] {
@@ -218,17 +229,9 @@ void OriginalsPage::build() {
     help->set_xalign(0.0f);
     help->add_css_class("dim-label");
     append(*help);
-    append(*Gtk::make_managed<Gtk::Separator>());
-    m_status.set_xalign(0.0f);
-    m_status.set_wrap(true);
-    m_status.set_visible(false);
-    append(m_status);
-    m_progress.set_show_text(true);
-    m_progress.set_visible(false);
-    append(m_progress);
 
     m_reload.set_tool("view-refresh-symbolic", "Refresh", "Look again: every kept original read through");
-    m_reload.signal_clicked().connect([this] { look(); });
+    m_reload.signal_clicked().connect([this] { m_keep_status = false; look(); });
     m_show.set_tool("folder-open-symbolic", "Show", "Show in Files (or double-click it)");
     m_show.signal_clicked().connect([this] { on_show(); });
     m_tools_start.append(m_reload);
@@ -255,7 +258,7 @@ void OriginalsPage::build() {
 void OriginalsPage::shown() {
     if (m_running) return;
     // A look reads every kept original through: not again on every visit.
-    if (!m_looked || mono() - m_looked_at > 60) look();
+    if (!m_looked || mono() - m_looked_at > 60) { m_keep_status = false; look(); }
     else repaint();
 }
 
@@ -310,6 +313,7 @@ void OriginalsPage::start(Job job, std::function<void(Found&, const std::atomic<
     m_stop = std::make_shared<std::atomic<bool>>(false);
     m_found = std::make_shared<Found>();
     if (m_host.task_started) m_host.task_started();
+    m_total = 0;
     m_progress.set_visible(true);
     m_progress.set_fraction(0.0);
     m_progress.set_text(says);
@@ -328,8 +332,15 @@ void OriginalsPage::start(Job job, std::function<void(Found&, const std::atomic<
 void OriginalsPage::on_event(const core::RunEvent& e) {
     using T = core::RunEvent::Type;
     if (e.type == T::Progress) {
-        m_progress.pulse();
-        if (e.n) m_progress.set_text(human(e.n) + " read");
+        if (e.id == "total") { m_total = e.n; return; }
+        if (m_total) {   // s017: a real fraction -- "312 MB of 525 MB"
+            const double fr = std::min(1.0, static_cast<double>(e.n) / static_cast<double>(m_total));
+            m_progress.set_fraction(fr);
+            m_progress.set_text(human(std::min(e.n, m_total)) + " of " + human(m_total));
+        } else {
+            m_progress.pulse();
+            if (e.n) m_progress.set_text(human(e.n) + " read");
+        }
         return;
     }
     if (e.type != T::Finished && e.type != T::Failed) return;
@@ -377,7 +388,9 @@ void OriginalsPage::on_event(const core::RunEvent& e) {
                 for (const auto& r : m_revised) if (m_sel.count("r:" + r.where.string())) keep.insert("r:" + r.where.string());
                 for (const auto& u : m_claim.unknown) if (m_sel.count("u:" + u.string())) keep.insert("u:" + u.string());
                 m_sel = std::move(keep);
-                m_status.set_visible(false);
+                // s017: a look that follows a run (Copy, Move, Seal Again) keeps
+                // that run's words; a plain look clears an old line.
+                if (!m_keep_status) m_status.set_visible(false);
             } else if (stopped) {
                 status("Stopped -- Refresh looks again.", "dim-label");
             }
@@ -420,6 +433,7 @@ void OriginalsPage::on_event(const core::RunEvent& e) {
     // not after a stop (Stop and Quit must not wait for a whole new look).
     if (stopped) { m_looked_at = 0; repaint(); if (!msg.empty()) status(msg, css); return; }
     if (!msg.empty()) status(msg, css);
+    m_keep_status = !msg.empty();
     look();
     if (m_running && !msg.empty()) status(msg, css);
 }
@@ -642,6 +656,8 @@ void OriginalsPage::on_mirror() {
     start(Job::Mirror, [home, hp, this](Found& f, const std::atomic<bool>& stop) {
         core::Runner* runner = m_host.runner;
         try {
+            // s017: the whole first ("X of Y MB"), then the copy.
+            runner->post({core::RunEvent::Type::Progress, "total", "", "", org::mirror_plan(home, hp)});
             f.mirror = org::mirror(home, false, hp, [runner, &f](std::uint64_t n) {
                 f.read += n;
                 runner->post({core::RunEvent::Type::Progress, "", "", "", f.read});

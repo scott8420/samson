@@ -339,6 +339,12 @@ grep -q "ExecStart=$build/samsond" "$XDG_CONFIG_HOME/systemd/user/samsond.servic
 grep -q "^Exec=$build/samson --gapplication-service" "$XDG_DATA_HOME/dbus-1/services/io.github.example.Samson.service" && ok "s011: D-Bus service file (the tile starts Samson)" || bad "D-Bus service file"
 [[ -f "$XDG_DATA_HOME/gnome-shell/extensions/samson@scott8420.github.io/extension.js" && -f "$XDG_DATA_HOME/gnome-shell/extensions/samson@scott8420.github.io/icons/samson-logo-symbolic.svg" ]] && ok "s011: the tile extension + its icon installed" || bad "tile extension installed"
 mkdir -p "$XDG_CONFIG_HOME/samson"; cp "$ring" "$XDG_CONFIG_HOME/samson/keyring.json"
+# s018: a keyring copied by hand has no pin there -- the right-click seal must refuse it ...
+echo one > "$w/unpinned.txt"
+expect "s018: ... says 'not pinned yet'" bash -c "'$cli' hot seal '$w/unpinned.txt' 2>&1 | grep -q 'not pinned yet'"
+[[ -f "$w/unpinned.txt" ]] && ok "s018: ... the file left where it was" || bad "s018: the file left where it was"
+# ... and works once its pin travels with it.
+cp "${ring%.json}.pin" "$XDG_CONFIG_HOME/samson/keyring.pin"
 mkdir -p "$w/rc/folder/sub" "$w/rc2"; echo one > "$w/rc/a.txt"; echo two > "$w/rc/folder/sub/b.txt"; cp "$w/files/note.txt.smsn" "$w/rc/c.smsn"; echo other > "$w/rc2/a.txt"
 echo "in hot" > "$hd/seal/inhot.txt"
 : > "$w/notes"

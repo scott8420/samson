@@ -25,6 +25,7 @@ add_library(samson_core STATIC
     # can't drift. GTK-free, so it lives in core and the selftest guards it
     # headless -- a pure test proves no two chords collide.
     src/core/Shortcuts.cpp
+    src/core/Recipes.cpp     # s017: the Cheat Sheet's text
     # The UNDO paradigm (s046): core/Undo.hpp is the journal (header-only, a
     # template over the app's store); Stones is the demo model + its verbs +
     # the verb table the selftest gate walks. docs/undo.md.
@@ -151,6 +152,7 @@ add_library(samson_catalog STATIC
     src/catalog/Lease.cpp
     src/catalog/Record.cpp
     src/catalog/Health.cpp
+    src/catalog/KeyPin.cpp     # s018: keyring integrity (the pin, the device check)
 )
 target_include_directories(samson_catalog PUBLIC include)
 target_include_directories(samson_catalog PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
@@ -163,7 +165,7 @@ target_link_libraries(samson_catalog_selftest PRIVATE samson_catalog)
 
 # ── samson_originals (M10, s014) -- removing originals, the second home ─────────
 # GTK-free; gio for the Trash only (g_file_trash -- never a delete).
-add_library(samson_originals STATIC src/originals/Originals.cpp src/originals/Place.cpp)
+add_library(samson_originals STATIC src/originals/Originals.cpp src/originals/Place.cpp src/originals/Reset.cpp)
 target_include_directories(samson_originals PUBLIC include)
 target_include_directories(samson_originals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party ${GIO_INCLUDE_DIRS})
 target_link_libraries(samson_originals PUBLIC samson_hot samson_catalog samson_container ${GIO_LINK_LIBRARIES})
@@ -255,6 +257,7 @@ add_executable(samson
     # s014 (M10 CP2): Preferences -- paths, sealing, containers, catalog, look.
     src/PreferencesWindow.cpp
     src/SecretDialog.cpp
+    src/StartOverWindow.cpp
     # s008: the Keys page in the window -- paper key, help.
     src/PaperKeyDialog.cpp
     src/KeysHelp.cpp

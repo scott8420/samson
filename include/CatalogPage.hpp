@@ -60,6 +60,8 @@ public:
     void on_event(const core::RunEvent& e);      // category: helper: forwarded by the Shell
     bool busy() const { return m_kind != Kind::None; }
     bool unlocked() const { return static_cast<bool>(m_cat); }
+    void close_for_reset() { drop("Samson is starting over -- the catalog is closed."); }   // s019
+    void say(const std::string& text) { status(text, "dim-label"); }                      // s019: Start Over's result
     catalog::Catalog* catalog() { return m_cat.get(); }   // s013: Health reads the same open catalog (UI thread)
     void refresh() { update_buttons(); }
     void stop_run() { if (m_stop) *m_stop = true; }

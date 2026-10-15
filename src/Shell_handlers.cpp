@@ -4,6 +4,14 @@
 #include "prefs/Settings.hpp"
 #include "HealthPage.hpp"
 #include "PaperKeyDialog.hpp"
+#include "SecretDialog.hpp"
+#include "vault/Recovery.hpp"
+#include "originals/Reset.hpp"
+#include "TrashPage.hpp"
+#include "HealthPage.hpp"
+#include "CatalogPage.hpp"
+#include "OriginalsPage.hpp"
+#include "originals/Originals.hpp"
 #include "KeysHelp.hpp"
 #include "KeyGuide.hpp"
 #include <glibmm/markup.h>
@@ -138,7 +146,7 @@ void Shell::on_show_opened() {  // handler: the open folder in GNOME Files
 }
 
 void Shell::on_lock() {  // handler: forget the unlocked key
-    if (m_runner.running() || !m_identity) return;
+    if (m_runner.running() || m_reset_running || !m_identity) return;
     m_identity.reset();   // TokenIdentity's destructor logs out of the YubiKey
     m_identity_label.clear();
     banner("Locked. The next open will ask again.", "dim-label");
@@ -153,10 +161,162 @@ void Shell::on_refresh_keys() {  // handler
     update_actions();
 }
 
+// s019 (Scott: "a menu item with stern warnings that resets the app"): the
+// window counts what goes and asks for the words; here a FRESH PIN + touch
+// (the key held is forgotten first), then the work on its own thread.
+void Shell::on_start_over() {  // handler
+    if (m_runner.running() || m_reset_running) { banner("Busy -- Start Over waits for the run to finish.", "warning"); return; }
+    if (!m_start_over) {
+        m_start_over = std::make_unique<StartOverWindow>();
+        m_start_over->go = [this](bool home) { start_over_go(home); };
+    }
+    m_start_over->open(*this);
+}
+
+void Shell::start_over_go(bool include_home) {  // helper
+    if (m_runner.running() || m_reset_running) return;
+    if (m_identity) on_lock();   // never a key unlocked earlier: this one is asked for now
+    unlock([this, include_home] {
+        if (!m_identity || m_reset_running) return;
+        if (m_catalog) m_catalog->close_for_reset();   // the catalog is about to go: let go of it first
+        banner("Touch your YubiKey if it blinks -- then Samson starts over.", "warning");
+        if (auto lg = log::get(log::Area::App)) lg->info("start over: going (second home {})", include_home ? "too" : "no");
+        m_reset_running = true;
+        update_actions();
+        const v::Identity* id = m_identity.get();
+        if (m_reset_thread.joinable()) m_reset_thread.join();
+        m_reset_thread = std::thread([this, id, include_home] {
+            std::string msg;
+            bool ok = false;
+            try {
+                auto eph = v::SoftwareKey::generate();
+                (void)id->ecdh(eph->public_key());   // the touch: proves it is you
+                namespace rs = originals::reset;
+                const auto plan = rs::plan(include_home, originals::paths_now());
+                const bool was = rs::pause_samsond();
+                const auto r = rs::run(plan);
+                rs::resume_samsond(was);
+                msg = "Samson started over: " + std::to_string(r.moved) + (r.moved == 1 ? " item" : " items") +
+                      " went to GNOME's Trash" + (r.lease_ended ? ", the catalog is locked" : "") + ".";
+                if (!r.problems.empty()) msg += " " + std::to_string(r.problems.size()) + " stayed where they were: " + r.problems.front();
+                ok = r.problems.empty();
+            } catch (const std::exception& e) {
+                msg = std::string("Start Over did not run: ") + e.what() + " -- nothing was moved.";
+            }
+            {
+                std::lock_guard<std::mutex> lk(m_reset_mu);
+                m_reset_msg = msg;
+                m_reset_ok = ok;
+            }
+            m_reset_done.emit();
+        });
+    });
+}
+
+void Shell::start_over_done() {  // helper
+    if (m_reset_thread.joinable()) m_reset_thread.join();
+    m_reset_running = false;
+    std::string msg;
+    bool ok = false;
+    {
+        std::lock_guard<std::mutex> lk(m_reset_mu);
+        msg = m_reset_msg;
+        ok = m_reset_ok;
+    }
+    if (auto lg = log::get(log::Area::App)) lg->info("start over: done ({})", ok ? "clean" : "with problems");
+    banner(msg, ok ? "success" : "warning");
+    if (m_catalog) m_catalog->say(msg);
+    alert(ok ? "Samson started over" : "Start Over -- not everything moved", msg +
+          (ok ? " Keys, containers, Preferences and archive profiles are as they were. Files -> Trash restores anything."
+              : ""));
+    if (m_originals) m_originals->expire();
+    if (m_health) m_health->shown();
+    if (m_trash) m_trash->shown();
+    if (m_catalog) m_catalog->shown();
+    queue_sidebar();
+    update_actions();
+}
+
+// s018 (keyring integrity): keyring.json differs from its pin. Trusting it
+// takes the truth from the keys themselves: every YubiKey in it plugged in
+// (this session, one at a time is fine) and its key read off the YubiKey
+// -- then the paper code, whose key must be the keyring's paper key.
+void Shell::on_trust_keyring() {  // handler
+    if (m_runner.running()) return;
+    load_keys();
+    repaint_keys();
+    if (m_pin.state != keypin::State::Changed && m_pin.state != keypin::State::NoPin) return;
+    std::size_t papers = 0;
+    for (const auto& e : m_ring.entries()) papers += e.kind == v::KeyKind::Recovery;
+    if (papers > 1) {   // review: a stranger hiding behind the real code
+        if (auto lg = log::get(log::Area::Keys)) lg->info("keyring trust refused: {} paper keys", papers);
+        alert("This keyring cannot be trusted", "It holds " + std::to_string(papers) +
+                                                    " paper keys; Samson keeps one. One was put there outside Samson -- "
+                                                    "remove the one whose fingerprint is not on your paper.");
+        return;
+    }
+    std::vector<std::string> waiting;
+    for (const auto& e : m_ring.entries())
+        if (e.kind == v::KeyKind::Piv && !m_keys_confirmed.count(e.key.fingerprint_hex()))
+            waiting.push_back("YubiKey " + e.label + (e.serial.empty() ? "" : " (serial " + e.serial + ")"));
+    for (const auto& d : m_devices)
+        if (d.result == keypin::Device::Result::Differs) {
+            if (auto lg = log::get(log::Area::Keys)) lg->info("keyring trust refused: YubiKey {} differs", d.label);
+            alert("This keyring cannot be trusted",
+                  "The keyring's key for YubiKey " + d.label + " is not the key on that YubiKey. Put back a good keyring.json, "
+                  "or remove that entry and set the YubiKey up again.");
+            return;
+        }
+    if (!waiting.empty()) {
+        std::string list;
+        for (const auto& w : waiting) list += "\n  " + w;
+        alert("Plug in each YubiKey first",
+              "Samson reads each YubiKey's own key and compares it with the keyring -- no PIN needed. Still to check:" + list +
+              "\n\nPlug it in and press Refresh (one at a time is fine), then Trust again.");
+        return;
+    }
+    const v::KeyEntry* paper = nullptr;
+    for (const auto& e : m_ring.entries()) if (e.kind == v::KeyKind::Recovery) paper = &e;
+    const v::Keyring ring = m_ring;
+    auto finish = [this, ring] {
+        try {
+            keypin::trust(ring, v::Keyring::default_path());
+            if (auto lg = log::get(log::Area::Keys)) lg->info("keyring trusted ({} keys)", ring.entries().size());
+            m_keys_result.set_markup(widgets::ok_mark() + "Keyring trusted: every YubiKey checked against itself, the paper key by its code.");
+            m_keys_result.set_visible(true);
+        } catch (const std::exception& x) {
+            alert("The pin could not be written", x.what());
+        }
+        repaint_keys();
+        update_actions();
+    };
+    if (!paper) { finish(); return; }
+    if (!m_secret) m_secret = std::make_unique<SecretDialog>();
+    const v::PublicKey want = paper->key;
+    m_secret->ask(*this, "Trust the keyring -- the paper code",
+                  "Type the 56-character code from the paper key. Its key must be the keyring's paper key.", "Trust", true,
+                  [this, want, finish](std::string code) {
+                      try {
+                          auto k = v::recovery::decode(code);
+                          std::fill(code.begin(), code.end(), '\0');
+                          if (!(k->public_key() == want)) {
+                              m_secret->fail("That is a paper key, but not the keyring's -- the keyring's paper key was changed.");
+                              return;
+                          }
+                          m_secret->done();
+                          finish();
+                      } catch (const v::Error& er) {
+                          std::fill(code.begin(), code.end(), '\0');
+                          m_secret->fail(er.what());
+                      }
+                  },
+                  [] {});
+}
+
 void Shell::on_test_keys() {  // handler: seal + open a test message with the unlocked key
     if (m_runner.running()) return;
     try { v::check_policy(m_ring.recipients()); }
-    catch (const v::Error& e) { alert("Not all three keys are in the keyring", e.what()); return; }
+    catch (const v::Error& e) { alert("Samson will not seal to this keyring", e.what()); return; }
     unlock([this] {
         m_task_is_test = true;
         m_keys_result.set_text("Testing… touch the YubiKey if it blinks.");
@@ -305,6 +465,7 @@ void Shell::on_dump_registry() { registry::dump(); }  // handler
 // about: stopping it cleans up as Cancel does, and Samson closes once the
 // worker has let go of the key.
 bool Shell::on_close_request_shell() {  // handler
+    if (m_reset_running) { banner("Samson is starting over -- it closes when that is done.", "warning"); return true; }   // s019
     if (!m_runner.running()) {
         // Open containers lock on the way out (M5). One that will not -- a
         // file in it still open -- is Scott's call: keep working, or leave it.

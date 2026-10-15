@@ -9,6 +9,8 @@
 //   samson-cli keys test [--recovery]
 //   samson-cli keys setup --serial N --label NAME [--test-slot]   (s008: the guided setup, in a terminal)
 //   samson-cli keys yubikeys          (s008: each plugged-in key's PIV state; asks nothing, changes nothing)
+//   samson-cli keys check             (s018: keyring.json against its pin, each plugged YubiKey against itself)
+//   samson-cli keys trust             (s018: after a change outside Samson -- every YubiKey plugged in, the paper code)
 //   samson-cli seal FILE...             (s009: each seal is re-read and checked before "sealed")
 //   samson-cli open FILE.smsn... [--recovery] [-o DIR]
 //   samson-cli inspect FILE.smsn...
@@ -38,6 +40,8 @@
 //
 // Global: --keyring PATH, --module PATH (PKCS#11 module, default libykcs11).
 
+#include "catalog/KeyPin.hpp"
+#include "originals/Reset.hpp"
 #include "archive/Archive.hpp"
 #include "catalog/Catalog.hpp"
 #include "catalog/Health.hpp"
@@ -69,6 +73,7 @@
 #include <set>
 #include <sstream>
 
+namespace keypin = samson::keypin;
 namespace v = samson::vault;
 namespace p11 = samson::vault::pkcs11;
 namespace fs = std::filesystem;
@@ -215,6 +220,64 @@ std::vector<const v::Identity*> opening_identities(Ctx& c, bool use_recovery) {
     throw v::Error(v::Errc::Token, "no keyring YubiKey is plugged in (or use --recovery)" + seen(toks));
 }
 
+// s018 (keyring integrity).
+const char* pin_words(keypin::State s) {
+    switch (s) {
+        case keypin::State::Empty:    return "empty keyring";
+        case keypin::State::Pinned:   return "pinned -- keyring.json is what Samson last saved";
+        case keypin::State::Changed:  return "CHANGED OUTSIDE SAMSON -- seals refused";
+        case keypin::State::NoPin:    return "NOT PINNED YET -- seals refused until: samson-cli keys trust (once)";
+    }
+    return "?";
+}
+
+std::shared_ptr<p11::Module> try_module(Ctx& c) {
+    try { c.module(); } catch (const std::exception& e) { std::cerr << "note    YubiKeys not checked: " << e.what() << "\n"; }
+    return c.mod;
+}
+
+int keys_check(Ctx& c) {
+    const auto st = keypin::status(c.ring, c.keyring_path);
+    std::cout << "pin     " << pin_words(st.state);
+    if (!st.at.empty()) std::cout << " (since " << st.at << ")";
+    std::cout << "\n";
+    for (const auto& s : st.stores) std::cout << "        kept in: " << (s == "file" ? keypin::pin_file(c.keyring_path).string() : "GNOME Keyring") << "\n";
+    for (const auto& f : st.added) std::cout << "        NOT PINNED  " << f << "\n";
+    for (const auto& f : st.gone) std::cout << "        pinned, gone  " << f << "\n";
+    if (!st.problem.empty()) std::cout << "        " << st.problem << "\n";
+    bool bad = st.state == keypin::State::Changed || st.state == keypin::State::NoPin;
+    for (const auto& d : keypin::check_devices(try_module(c), c.ring)) {
+        std::cout << "yubikey " << d.label << " (" << d.serial << "): " << keypin::words(d.result);
+        if (d.result == keypin::Device::Result::Differs) { std::cout << " -- the YubiKey holds " << d.device_fp; bad = true; }
+        if (!d.why.empty()) std::cout << " -- " << d.why;
+        std::cout << "\n";
+    }
+    return bad ? 1 : 0;
+}
+
+int keys_trust(Ctx& c) {
+    const auto st = keypin::status(c.ring, c.keyring_path);
+    if (st.state != keypin::State::Changed && st.state != keypin::State::NoPin) {
+        std::cout << "pin     " << pin_words(st.state) << " -- nothing to trust\n";
+        return 0;
+    }
+    for (const auto& d : keypin::check_devices(try_module(c), c.ring))
+        if (d.result != keypin::Device::Result::Matches)
+            throw v::Error(v::Errc::Keyring, "YubiKey " + d.label + " (" + d.serial + ") " + keypin::words(d.result) +
+                                                 " -- every YubiKey in the keyring must be plugged in and match");
+    for (const auto& e : c.ring.entries()) {
+        if (e.kind != v::KeyKind::Recovery) continue;
+        std::string code = read_line("Paper code (56 characters): ", true);
+        auto k = v::recovery::decode(code);
+        std::fill(code.begin(), code.end(), '\0');
+        if (!(k->public_key() == e.key))
+            throw v::Error(v::Errc::Keyring, "that paper key is not the keyring's paper key -- the keyring's paper key was changed");
+    }
+    keypin::trust(c.ring, c.keyring_path);
+    std::cout << "trusted: every YubiKey matched itself, the paper code matched -- keyring.json pinned as it is\n";
+    return 0;
+}
+
 // ── keys ────────────────────────────────────────────────────────────────────
 int keys_list(Ctx& c) {
     if (c.ring.entries().empty()) std::cout << "keyring is empty: " << c.keyring_path << "\n";
@@ -222,6 +285,9 @@ int keys_list(Ctx& c) {
         std::cout << kind_name(e.kind) << "  " << e.key.fingerprint_hex() << "  " << e.label
                   << (e.serial.empty() ? "" : "  serial " + e.serial) << "  added " << e.added << "\n";
     print_status(c.ring);
+    const auto st = keypin::status(c.ring, c.keyring_path);
+    if (st.state == keypin::State::Changed || st.state == keypin::State::NoPin)
+        std::cout << "pin     " << pin_words(st.state) << " -- samson-cli keys check\n";
     return 0;
 }
 
@@ -1425,9 +1491,40 @@ int settings_cmd(const Args& a) {
     return 0;
 }
 
+// s019 (Scott: "the cli should have a reset but it should warn that this is
+// destructive"): Start Over, as the window's. A look unless --yes; then the
+// words typed, then a key (PIN + touch, or the paper code).
+int reset_cmd(Ctx& c, const Args& a) {
+    namespace rs = samson::originals::reset;
+    const auto p = rs::plan(a.flag("--second-home"), org::paths_now());
+    std::cout << "!! START OVER -- THIS IS DESTRUCTIVE !!\n"
+                 "Everything Samson made is cleared. Your keys, containers, Preferences and archive profiles stay.\n\n"
+              << rs::describe(p);
+    if (p.empty()) return 0;
+    if (!a.flag("--yes")) {
+        std::cout << "\nA look only -- nothing changed. To go ahead: samson-cli reset --yes"
+                     " [--second-home] [--recovery]\n";
+        return 0;
+    }
+    std::string typed = read_line(std::string("\nType ") + rs::kConfirm + " to go ahead: ", false);
+    while (!typed.empty() && (typed.back() == '\r' || typed.back() == ' ')) typed.pop_back();
+    if (typed != rs::kConfirm) { std::cout << "not confirmed -- nothing changed\n"; return 1; }
+    // The key: proves it is you (a stray command cannot do this).
+    const auto ids = opening_identities(c, a.flag("--recovery"));
+    auto eph = v::SoftwareKey::generate();
+    (void)ids.front()->ecdh(eph->public_key());   // the touch
+    const bool was = rs::pause_samsond();
+    const auto r = rs::run(p);
+    rs::resume_samsond(was);
+    std::cout << "started over: " << r.moved << (r.moved == 1 ? " item" : " items") << " to GNOME's Trash"
+              << (r.lease_ended ? "; the catalog is locked" : "") << "\n";
+    for (const auto& x : r.problems) std::cout << "stayed   " << x << "\n";
+    return r.problems.empty() ? 0 : 1;
+}
+
 int usage() {
     std::cerr <<
-        "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery] | yubikeys | setup --serial N --label L [--test-slot]\n"
+        "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery] | yubikeys | setup --serial N --label L [--test-slot] | check | trust\n"
         "samson-cli seal FILE...\n"
         "samson-cli open FILE.smsn... [--recovery] [-o DIR]\n"
         "samson-cli inspect FILE.smsn...\n"
@@ -1436,6 +1533,7 @@ int usage() {
         "samson-cli container create FILE --size 10G | open FILE [--recovery] | close FILE|--all\n"
         "samson-cli container list | info FILE | add FILE | remove FILE | grow FILE --size 20G\n"
         "samson-cli hot status | seal PATH...\n"
+        "samson-cli reset [--yes] [--second-home] [--recovery]   (s019: Start Over -- DESTRUCTIVE; a look without --yes)\n"
         "samson-cli catalog status | unlock [--for day|week|month] | lock | search WORD... | list | peek ID|NAME | scan DIR...\n"
         "samson-cli catalog check [--deep] [WORD...]   (s013: Health -- no key; --deep reads through with a YubiKey)\n"
         "samson-cli catalog spot [--count N]          (s016: the monthly spot check -- a few things read through, one PIN)\n"
@@ -1451,6 +1549,7 @@ int usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    samson::keypin::install();   // s018: keyring integrity
     try {
         const Args a = parse(argc, argv);
         if (a.pos.empty()) return usage();
@@ -1469,6 +1568,8 @@ int main(int argc, char** argv) {
             if (sub == "test") return keys_test(c, a);
             if (sub == "yubikeys") return keys_yubikeys(c);
             if (sub == "setup") return keys_setup(c, a);
+            if (sub == "check") return keys_check(c);
+            if (sub == "trust") return keys_trust(c);
             return usage();
         }
         if (cmd == "seal") return seal(c, a);
@@ -1504,6 +1605,7 @@ int main(int argc, char** argv) {
             return usage();
         }
         if (cmd == "settings") { const int r = settings_cmd(a); return r == 2 ? usage() : r; }
+        if (cmd == "reset") return reset_cmd(c, a);
         if (cmd == "originals") {
             const std::string sub = a.pos.size() > 1 ? a.pos[1] : "review";
             if (sub == "review") return originals_review(c, a);

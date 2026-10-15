@@ -10,6 +10,7 @@
 #include "InfoView.hpp"
 
 #include <gtkmm/revealer.h>
+#include <gtkmm/togglebutton.h>
 
 #include <functional>
 #include <set>
@@ -52,9 +53,17 @@ public:
     void clear(const std::string& placeholder);
     void show(const InfoView& v);
     std::function<void()> close;
+    // s017 (Scott: "a show cheat sheet" in this panel): recipes instead of the
+    // picked item -- the page's own first, then every recipe, folded.
+    bool cheat() const { return m_cheat_btn.get_active(); }
+    void set_cheat(bool on) { m_cheat_btn.set_active(on); }
+    void show_cheat(const std::string& page, const std::string& page_title);
+    std::function<void()>                   cheat_toggled;   // the toggle (or F2) flipped
+    std::function<void(const std::string&)> go_page;         // a link in a step: "originals"
 
 private:
     widgets::Label          m_title;
+    Gtk::ToggleButton       m_cheat_btn;
     widgets::Button         m_close;
     widgets::ScrolledWindow m_scroll;
     widgets::Box            m_body;
@@ -65,6 +74,7 @@ struct WindowPrefs {
     int  width = 1000, height = 700;
     bool maximized = false;
     bool sidebar = true, info = false;
+    bool cheat = false;   // s017: the info panel shows the Cheat Sheet
     int  sidebar_w = 210, info_w = 300;
     std::set<std::string> folded;
 };

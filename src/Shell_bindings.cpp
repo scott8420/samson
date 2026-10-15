@@ -33,12 +33,20 @@ void Shell::bind_actions() {  // bindings
     m_act_redo = add_action("redo", sigc::mem_fun(*this, &Shell::on_redo));
     add_action("about", sigc::mem_fun(*this, &Shell::on_about));
     add_action("preferences", sigc::mem_fun(*this, &Shell::on_preferences));
+    add_action("start-over", sigc::mem_fun(*this, &Shell::on_start_over));   // s019
+    m_reset_done.connect(sigc::mem_fun(*this, &Shell::start_over_done));
     add_action("shortcuts", sigc::mem_fun(*this, &Shell::on_shortcuts));
     add_action("dump-registry", sigc::mem_fun(*this, &Shell::on_dump_registry));
     add_action("quit", [this] { close(); });
     // s013 (M9): the panels (Ctrl+Shift+B / I, as Folio) and the pages (Ctrl+1..6).
     add_action("toggle-sidebar", [this] { set_panel(true, !m_lhandle->open()); });
     add_action("toggle-info", [this] { set_panel(false, !m_rhandle->open()); });
+    // s017: F2 -- the Cheat Sheet. Shut panel: out, on the sheet. Out on the
+    // sheet: back to what is picked. Out on the info: the sheet.
+    add_action("cheat-sheet", [this] {
+        if (!m_rhandle->open()) { m_info.set_cheat(true); set_panel(false, true); return; }
+        m_info.set_cheat(!m_info.cheat());
+    });
     for (const char* p : {"files", "containers", "archive", "restore", "keys", "catalog", "health", "trash", "originals"})
         add_action(std::string("page-") + p, [this, p] { on_side_pick(p, ""); });
 

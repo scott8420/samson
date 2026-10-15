@@ -116,6 +116,12 @@ void Shell::repaint_sidebar() {  // helper: the groups, from what the pages hold
 void Shell::refresh_info() {  // helper
     if (!m_rhandle || !m_rhandle->open()) return;   // nothing to look at
     const std::string p = page_name();
+    auto t = m_page_titles.find(p);
+    if (m_info.cheat()) {   // s017: recipes, the page's own first
+        m_info.set_title("Cheat Sheet");
+        m_info.show_cheat(p, t != m_page_titles.end() ? t->second : p);
+        return;
+    }
     InfoView v;
     if (p == "files") v = files_info();
     else if (p == "containers" && m_containers) v = m_containers->info();
@@ -126,7 +132,6 @@ void Shell::refresh_info() {  // helper
     else if (p == "health" && m_health) v = m_health->info();
     else if (p == "trash" && m_trash) v = m_trash->info();
     else if (p == "originals" && m_originals) v = m_originals->info();
-    auto t = m_page_titles.find(p);
     m_info.set_title(t != m_page_titles.end() ? t->second : "Info");
     m_info.show(v);
 }
@@ -194,8 +199,11 @@ InfoView Shell::keys_info() const {  // helper
     }
     v.icon = "dialog-password-symbolic";
     v.title = "Your keyring";
-    v.subtitle = piv >= 2 && rec >= 1 ? "Ready to seal" : "Not ready to seal yet";
+    v.subtitle = m_pin.state == keypin::State::Changed ? "Changed outside Samson -- not sealing"
+                 : m_pin.state == keypin::State::NoPin ? "Not pinned yet -- Trust it once"
+                 : piv >= 2 && rec >= 1                ? "Ready to seal" : "Not ready to seal yet";
     v.rows.push_back({"YubiKeys", std::to_string(piv)});
+    if (m_pin.state == keypin::State::Pinned) v.rows.push_back({"Pinned", m_pin.at});
     v.rows.push_back({"Paper key", rec ? "yes" : "not yet"});
     v.rows.push_back({"Unlocked", m_identity ? m_identity_label : "no"});
     v.note = "Pick a key in the sidebar to see it. Every seal needs 2 YubiKeys and the paper key.";
@@ -223,7 +231,9 @@ void Shell::sync_header() {  // helper: the title, one line, the page's tools
     } else if (p == "keys") {
         int piv = 0, rec = 0;
         for (const auto& e : m_ring.entries()) (e.kind == v::KeyKind::Piv ? piv : rec)++;
-        sub = piv >= 2 && rec >= 1 ? "Ready to seal" : "Not ready to seal yet";
+        sub = m_pin.state == keypin::State::Changed ? "Keyring changed outside Samson -- not sealing"
+              : m_pin.state == keypin::State::NoPin ? "Not pinned yet -- Trust it once"
+              : piv >= 2 && rec >= 1                ? "Ready to seal" : "Not ready to seal yet";
         if (m_identity) sub += " · unlocked: " + m_identity_label;
     } else if (p == "catalog" && m_catalog) {
         sub = m_catalog->summary();
@@ -279,6 +289,7 @@ void Shell::save_prefs() {  // helper
     m_prefs.maximized = is_maximized();
     m_prefs.sidebar = m_lhandle->open();
     m_prefs.info = m_rhandle->open();
+    m_prefs.cheat = m_info.cheat();
     m_prefs.sidebar_w = m_lhandle->width();
     m_prefs.info_w = m_rhandle->width();
     m_prefs.folded = m_side.folded();

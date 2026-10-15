@@ -7,6 +7,8 @@
 #include "core/Ring.hpp"
 #include "vault/Keyring.hpp"
 #include "vault/Pkcs11.hpp"
+#include "catalog/KeyPin.hpp"
+#include "StartOverWindow.hpp"
 
 #include <gtkmm/applicationwindow.h>
 #include <giomm/menu.h>
@@ -19,6 +21,8 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -128,6 +132,10 @@ private:
     void unlock(std::function<void()> then);     // category: helper: a YubiKey (PIN) or the paper code
     void ask_pin(const vault::KeyEntry& e, const vault::pkcs11::Token& t, std::function<void()> then);  // category: helper
     void ask_paper(std::function<void()> then);  // category: helper
+    void on_trust_keyring();
+    void on_start_over();                        // category: handler: s019 -- ☰ -> Start Over…
+    void start_over_go(bool include_home);       // category: helper: PIN + touch, then the work off the window's thread
+    void start_over_done();                      // category: helper: back on the window's thread                     // category: handler: s018 -- after a change outside Samson
     void no_yubikey(std::function<void()> then); // category: helper: plug one in, or use paper
     void start_run();                            // category: helper: hand the list to the Runner
     void on_run_events();                        // category: helper: the Dispatcher's slot
@@ -221,6 +229,10 @@ private:
     widgets::Tool    m_keys_setup;     // Set Up a YubiKey... (s008)
     widgets::Tool    m_keys_paper;     // Add Paper Key... (s008)
     widgets::Tool    m_keys_howto;     // How Keys Work (s008)
+    widgets::Tool    m_keys_trust;     // s018: Trust the Keyring… (shown only when it changed outside Samson)
+    keypin::Status                 m_pin;              // s018: keyring.json against its pin
+    std::vector<keypin::Device>    m_devices;          // s018: each YubiKey entry against the plugged-in key
+    std::set<std::string>          m_keys_confirmed;   // s018: fingerprints a plugged YubiKey proved this session
     Gtk::Box         m_files_tools_s{Gtk::Orientation::HORIZONTAL, 2}, m_files_tools_e{Gtk::Orientation::HORIZONTAL, 2};
     Gtk::Box         m_keys_tools_s{Gtk::Orientation::HORIZONTAL, 2}, m_keys_tools_e{Gtk::Orientation::HORIZONTAL, 2};
 
@@ -273,6 +285,13 @@ private:
     std::unique_ptr<PreferencesWindow> m_prefs_window;
     std::unique_ptr<ShortcutsDialog> m_shortcuts;
     std::unique_ptr<SecretDialog>    m_secret;
+    std::unique_ptr<StartOverWindow> m_start_over;   // s019: ☰ -> Start Over…
+    std::thread                      m_reset_thread;
+    Glib::Dispatcher                 m_reset_done;
+    bool                             m_reset_running = false;
+    std::mutex                       m_reset_mu;
+    std::string                      m_reset_msg;       // filled on the worker
+    bool                             m_reset_ok = false;
     std::unique_ptr<PaperKeyDialog>  m_paper;
     std::unique_ptr<KeysHelp>        m_keys_help;
     std::unique_ptr<KeyGuide>        m_guide;

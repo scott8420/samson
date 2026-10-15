@@ -38,6 +38,14 @@ cat > $W/config/samson/keyring.json <<J
  {"kind": "yubikey", "label": "5C NFC", "serial": "10000001", "pub": "$(pub)", "added": "2026-10-11"},
  {"kind": "yubikey", "label": "5Ci", "serial": "10000002", "pub": "$(pub)", "added": "2026-10-11"}]}
 J
+# s018: a keyring written by hand has no pin -- write the pin beside it, as
+# Samson would have (FORMAT.md "Keyring pin"), so this suite starts clean.
+python3 -I - $W/config/samson/keyring.json <<'PY'
+import base64, hashlib, json, sys
+r = json.load(open(sys.argv[1]))
+fps = sorted(hashlib.sha256(base64.b64decode(k["pub"])).hexdigest()[:16] for k in r["keys"])
+open(sys.argv[1][:-5] + ".pin", "w").write(json.dumps({"v": 1, "at": "2026-10-14", "fps": fps}) + "\n")
+PY
 # A factory-fresh pretend YubiKey.
 cat > $W/yk.json <<J
 {"keys": [{"serial": 11111111, "firmware": "5.4.3", "pin": "123456", "puk": "12345678", "pin_tries": 3,

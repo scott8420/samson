@@ -113,11 +113,18 @@ Card make_card(const std::string& name, Gtk::Widget* tile, const std::string& ti
 Gtk::Label* card_status(Card& c, Dot d, const std::string& text, const char* css) {
     auto* line = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 7);
     line->add_css_class("card-status");
-    if (auto* w = make_dot(d)) line->append(*w);
+    if (auto* w = make_dot(d)) { w->set_valign(Gtk::Align::START); w->set_margin_top(5); line->append(*w); }
     auto* l = Gtk::make_managed<Gtk::Label>(text);
     l->set_xalign(0.0f);
+    // s017 (Scott's screen: "No Deep Check since the s…"): the words wrap --
+    // up to three lines, then "…" -- and the whole line is the tooltip until
+    // the caller sets a better one.
+    l->set_wrap(true);
+    l->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+    l->set_lines(3);
     l->set_ellipsize(Pango::EllipsizeMode::END);
     l->set_max_width_chars(18);
+    l->set_tooltip_text(text);
     l->set_hexpand(true);
     if (css && *css) l->add_css_class(css);
     line->append(*l);

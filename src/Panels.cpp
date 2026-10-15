@@ -1,13 +1,16 @@
 #include "Panels.hpp"
 #include "Log.hpp"
+#include "core/Recipes.hpp"
 
 #include <glibmm/fileutils.h>
+#include <glibmm/markup.h>
 #include <glibmm/keyfile.h>
 #include <glibmm/miscutils.h>
 #include <gdkmm/cursor.h>
 #include <gtkmm/gesturedrag.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/image.h>
+#include <gtkmm/expander.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -98,6 +101,15 @@ InfoPanel::InfoPanel()
     m_close.set_tooltip_text("Hide the info panel (Ctrl+Shift+I)");
     m_close.signal_clicked().connect([this] { if (close) close(); });
     top->append(m_title);
+    // s017: the Cheat Sheet toggle (F2).
+    m_cheat_btn.set_name("shell.info.cheat");
+    m_cheat_btn.set_label("Cheat Sheet");
+    m_cheat_btn.add_css_class("flat");
+    m_cheat_btn.add_css_class("cheat-toggle");
+    m_cheat_btn.set_valign(Gtk::Align::CENTER);
+    m_cheat_btn.set_tooltip_text("How to do things in Samson -- step by step (F2)");
+    m_cheat_btn.signal_toggled().connect([this] { if (cheat_toggled) cheat_toggled(); });
+    top->append(m_cheat_btn);
     m_close.set_visible(false);   // s014 (Scott): no X -- the pull tab, Ctrl+Shift+I or the title-bar toggle close it
     append(*top);
     m_body.set_margin_start(16);
@@ -117,6 +129,78 @@ void InfoPanel::clear(const std::string& placeholder) {
     l->set_xalign(0.0f);
     l->add_css_class("dim-label");
     m_body.append(*l);
+}
+
+void InfoPanel::show_cheat(const std::string& page, const std::string& page_title) {
+    const std::string sig = "\x02" + page;
+    if (sig == m_shown) return;
+    m_shown = sig;
+    while (auto* c = m_body.get_first_child()) m_body.remove(*c);
+    auto add_recipe = [this](const core::Recipe& r, bool open) {
+        auto ex = Gtk::make_managed<Gtk::Expander>();
+        ex->set_name("cheat." + r.id);
+        auto head = Gtk::make_managed<Gtk::Label>();
+        head->set_markup("<b>" + Glib::Markup::escape_text(r.title) + "</b>");
+        head->set_xalign(0.0f);
+        head->set_wrap(true);
+        ex->set_label_widget(*head);
+        ex->set_expanded(open);
+        auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 6);
+        box->set_margin_top(6);
+        box->set_margin_start(4);
+        box->set_margin_bottom(4);
+        int n = 0;
+        for (const auto& st : r.steps) {
+            auto row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+            auto num = Gtk::make_managed<Gtk::Label>(std::to_string(++n) + ".");
+            num->add_css_class("cheat-num");
+            num->set_valign(Gtk::Align::START);
+            num->set_xalign(1.0f);
+            num->set_size_request(18, -1);
+            auto text = Gtk::make_managed<Gtk::Label>();
+            text->set_markup(core::recipe_markup(st));
+            text->set_xalign(0.0f);
+            text->set_wrap(true);
+            text->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+            text->set_hexpand(true);
+            text->set_max_width_chars(30);
+            text->signal_activate_link().connect([this](const Glib::ustring& uri) {
+                const std::string u = uri;
+                if (u.rfind("page:", 0) == 0) { if (go_page) go_page(u.substr(5)); return true; }
+                return true;   // nothing else is ever followed (no web links from here)
+            }, false);
+            row->append(*num);
+            row->append(*text);
+            box->append(*row);
+        }
+        auto why = Gtk::make_managed<Gtk::Label>();
+        why->set_markup("<i>Why:</i> " + Glib::Markup::escape_text(r.why));
+        why->add_css_class("dim-label");
+        why->set_xalign(0.0f);
+        why->set_wrap(true);
+        why->set_max_width_chars(30);
+        why->set_margin_top(2);
+        box->append(*why);
+        ex->set_child(*box);
+        m_body.append(*ex);
+    };
+    const auto mine = core::recipes_for(page);
+    auto here = Gtk::make_managed<Gtk::Label>();
+    here->set_markup("<small>" + Glib::Markup::escape_text(mine.empty() ? "Every recipe" : "For " + page_title) + "</small>");
+    here->add_css_class("cheat-section");
+    here->set_xalign(0.0f);
+    m_body.append(*here);
+    for (std::size_t i = 0; i < mine.size(); ++i) add_recipe(*mine[i], i == 0);   // the first one open
+    if (!mine.empty()) {
+        auto all = Gtk::make_managed<Gtk::Label>();
+        all->set_markup("<small>More recipes</small>");
+        all->add_css_class("cheat-section");
+        all->set_xalign(0.0f);
+        all->set_margin_top(10);
+        m_body.append(*all);
+    }
+    for (const auto& r : core::recipes())
+        if (std::find(mine.begin(), mine.end(), &r) == mine.end()) add_recipe(r, false);
 }
 
 void InfoPanel::show(const InfoView& v) {
@@ -210,6 +294,7 @@ WindowPrefs load_window_prefs() {
     p.maximized = b("maximized", p.maximized);
     p.sidebar = b("sidebar", p.sidebar);
     p.info = b("info", p.info);
+    p.cheat = b("cheat-sheet", p.cheat);
     p.sidebar_w = i("sidebar-width", p.sidebar_w);
     p.info_w = i("info-width", p.info_w);
     try {
@@ -227,6 +312,7 @@ void save_window_prefs(const WindowPrefs& p) {
     kf->set_boolean("window", "maximized", p.maximized);
     kf->set_boolean("window", "sidebar", p.sidebar);
     kf->set_boolean("window", "info", p.info);
+    kf->set_boolean("window", "cheat-sheet", p.cheat);
     kf->set_integer("window", "sidebar-width", p.sidebar_w);
     kf->set_integer("window", "info-width", p.info_w);
     std::string f;

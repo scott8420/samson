@@ -20,6 +20,7 @@
 // notification shows names: it is on Scott's screen, not on disk.
 // $SAMSON_NOTIFY_LOG=FILE appends each notification there instead (tests).
 
+#include "catalog/KeyPin.hpp"
 #include "Bus.hpp"
 #include "hot/Hot.hpp"
 #include "prefs/Settings.hpp"
@@ -202,6 +203,7 @@ struct Daemon {
         }
     }
 
+    bool pin_alarm = false;   // s018: the "keyring changed" notification went out
     // What the tile shows. Cheap: the keyring is a small JSON file.
     void publish(bool sealing = false) {
         if (!bus) return;
@@ -209,7 +211,23 @@ struct Daemon {
         try {
             v::check_policy(v::Keyring::load(keyring).recipients());
             s.keys_ready = true;
-        } catch (const std::exception& e) { s.keys_note = e.what(); }
+            pin_alarm = false;
+        } catch (const std::exception& e) {
+            s.keys_note = e.what();
+            // s018: the keyring changed outside Samson -- once, not every round.
+            if (s.keys_note.find("pinned") != std::string::npos && !pin_alarm) {
+                pin_alarm = true;
+                if (s.keys_note.find("not pinned yet") != std::string::npos) {
+                    log("keyring: not pinned yet -- seals wait for Trust (Keys page)");
+                    notify("Samson is not sealing yet: trust your keyring once",
+                           "New: Samson pins your keys. Samson -> Keys: plug in each YubiKey, then Trust and the paper code.");
+                } else {
+                    log("keyring: changed outside Samson -- seals refused until Trust (Keys page)");
+                    notify("Samson stopped sealing: the keyring changed",
+                           "keyring.json is not what Samson last saved. Nothing is sealed until you look: Samson -> Keys.");
+                }
+            }
+        }
         s.waiting = static_cast<unsigned>(watcher.waiting());
         s.sealing = sealing;
         s.last_seal = last_seal;
@@ -306,7 +324,17 @@ struct Daemon {
             rs = v::Keyring::load(keyring).recipients();
             v::check_policy(rs);
         } catch (const std::exception& e) {
-            if (!blocked) {
+            const bool pin = std::string(e.what()).find("pinned") != std::string::npos;   // s018
+            if (!blocked && pin) {
+                const bool fresh = std::string(e.what()).find("not pinned yet") != std::string::npos;
+                notify(fresh ? "Hot folder is waiting -- trust your keyring once" : "Hot folder is waiting -- the keyring changed",
+                       fresh ? "New: Samson pins your keys. The files stay in Samson/seal until Samson -> Keys -> Trust."
+                             : "keyring.json is not what Samson last saved, so nothing is sealed. The files stay in "
+                               "Samson/seal; Samson -> Keys to look.");
+                log(std::string(fresh ? "waiting: the keyring is not pinned yet (" : "waiting: the keyring changed outside Samson (") +
+                    hot::files_word(ready.size()) + " held)");
+                pin_alarm = true;
+            } else if (!blocked) {
                 notify("Hot folder is waiting",
                        "Your keys are not set up for sealing yet (" + std::string(e.what()) +
                        "). The files stay in Samson/seal until they are.");
@@ -383,6 +411,7 @@ void add_watches(int fd, const fs::path& root) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    samson::keypin::install();   // s018: keyring integrity
     bool once = false;
     fs::path keyring;
     long settle_ms = 3000;

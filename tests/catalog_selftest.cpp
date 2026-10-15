@@ -9,6 +9,8 @@
 
 #include "catalog/Catalog.hpp"
 #include "catalog/Health.hpp"
+#include "catalog/KeyPin.hpp"
+#include "vault/Keyring.hpp"
 #include "vault/Crypto.hpp"
 #include "vault/Error.hpp"
 #include "vault/Seal.hpp"
@@ -651,6 +653,136 @@ int main() {
         const std::string txt((std::istreambuf_iterator<char>(raw)), std::istreambuf_iterator<char>());
         check("spot: the file holds counts and dates, no name", txt.find("/x/") == std::string::npos && txt.find(".smsn") == std::string::npos && txt.find("\"ok\"") != std::string::npos);
         ::unsetenv("XDG_CONFIG_HOME");
+    }
+
+    // ── s018: keyring integrity (the pin; GNOME Keyring left out here: file only) ──
+    {
+        std::cout << "\n-- keyring pin --\n";
+        namespace kp = samson::keypin;
+        setenv("SAMSON_KEYPIN_NO_SECRET", "1", 1);
+        const fs::path K = T / "pin" / "keyring.json";
+        fs::create_directories(K.parent_path());
+        kp::install();
+        auto entry = [](v::KeyKind kind, const v::PublicKey& k, const std::string& label, const std::string& serial) {
+            return v::KeyEntry{kind, label, serial, k, "2026-10-14"};
+        };
+        v::Keyring ring;
+        ring.add(entry(v::KeyKind::Piv, ka->public_key(), "5C NFC", "111"));
+        ring.add(entry(v::KeyKind::Piv, kb->public_key(), "5Ci", "222"));
+        ring.add(entry(v::KeyKind::Recovery, kr->public_key(), "Paper", ""));
+        check("no keyring yet: Empty", kp::on_load(v::Keyring::load(K), K).state == kp::State::Empty);
+        ring.save(K);
+        check("a save pins the keyring (Samson's own change, from empty)", fs::exists(kp::pin_file(K)));
+        auto loaded = v::Keyring::load(K);
+        check("read back: pinned", kp::status(loaded, K).state == kp::State::Pinned);
+        bool sealed = true;
+        try { v::check_policy(loaded.recipients()); } catch (const std::exception&) { sealed = false; }
+        check("the guard lets the pinned keys seal", sealed);
+        // The catalog's own key rides along -- not a keyring key, not pinned.
+        auto kc = v::SoftwareKey::generate();
+        auto with_cat = loaded.recipients();
+        with_cat.push_back({v::KeyKind::Catalog, kc->public_key(), "catalog"});
+        sealed = true;
+        try { v::check_policy(with_cat); } catch (const std::exception&) { sealed = false; }
+        check("... the catalog's own key alongside them is fine", sealed);
+
+        // Someone swaps the 5Ci's public key in keyring.json by hand.
+        auto evil = v::SoftwareKey::generate();
+        {
+            std::string j = slurp(K);
+            const std::string old_pub = v::b64_encode(kb->public_key().sec1()), new_pub = v::b64_encode(evil->public_key().sec1());
+            const std::string old_fp = kb->public_key().fingerprint_hex(), new_fp = evil->public_key().fingerprint_hex();
+            j.replace(j.find(old_pub), old_pub.size(), new_pub);
+            j.replace(j.find(old_fp), old_fp.size(), new_fp);
+            std::ofstream(K, std::ios::trunc) << j;
+        }
+        auto swapped = v::Keyring::load(K);
+        const auto st = kp::status(swapped, K);
+        check("a swapped key: Changed", st.state == kp::State::Changed);
+        check("... names the stranger and the missing one",
+              st.added == std::vector<std::string>{evil->public_key().fingerprint_hex()} &&
+                  st.gone == std::vector<std::string>{kb->public_key().fingerprint_hex()});
+        expect_err("... the guard refuses the seal", Errc::Policy, [&] { v::check_policy(swapped.recipients()); });
+        std::string why;
+        try { std::istringstream in("x"); std::ostringstream out; v::seal_stream(in, out, swapped.recipients()); } catch (const std::exception& e) { why = e.what(); }
+        check("... and so does sealing itself (SealWriter's door)", why.find("not one of your pinned keys") != std::string::npos, why);
+        // Samson's next Add / Remove must not bless the swap.
+        swapped.remove(ka->public_key().fingerprint_hex());
+        swapped.add(entry(v::KeyKind::Piv, ka->public_key(), "5C NFC", "111"));
+        swapped.save(K);
+        check("a save after the swap does NOT re-pin it",
+              kp::status(v::Keyring::load(K), K).state == kp::State::Changed);
+        // Trust (the Keys page, after the device check and the paper).
+        kp::trust(v::Keyring::load(K), K);
+        check("Trust: pinned as it is", kp::status(v::Keyring::load(K), K).state == kp::State::Pinned);
+        // Put the real key back the honest way: Trust again.
+        ring.save(K);
+        check("... (a save in a clean process re-pins)", kp::status(v::Keyring::load(K), K).state == kp::State::Pinned);
+
+        // A broken pin file: a pin of no keys -- nothing passes.
+        std::ofstream(kp::pin_file(K), std::ios::trunc) << "{not json";
+        auto again = v::Keyring::load(K);
+        check("a broken pin: Changed (fails closed)", kp::status(again, K).state == kp::State::Changed);
+        expect_err("... and no seal", Errc::Policy, [&] { v::check_policy(again.recipients()); });
+
+        // No pin anywhere (s017's keyring, first run of s018 -- or a pin
+        // deleted): NOT pinned -- never a first pin from the file (review).
+        fs::remove(kp::pin_file(K));
+        auto nopin = v::Keyring::load(K);
+        check("no pin at all: NoPin -- nothing pinned from the file", kp::status(nopin, K).state == kp::State::NoPin &&
+                                                                         !fs::exists(kp::pin_file(K)));
+        expect_err("... and no seal until Trust", Errc::Policy, [&] { v::check_policy(nopin.recipients()); });
+        nopin.save(K);   // a Samson save of an unpinned keyring blesses nothing
+        check("... a Samson save does not pin it either", !fs::exists(kp::pin_file(K)));
+        kp::trust(nopin, K);
+        check("Trust: pinned", kp::status(v::Keyring::load(K), K).state == kp::State::Pinned);
+        check("the pin file names no label, only fingerprints", slurp(kp::pin_file(K)).find("5Ci") == std::string::npos);
+        // A pinned key taken out by hand: refused too (nothing added, nothing gone).
+        {
+            auto fewer = v::Keyring::load(K);
+            fewer.remove(kb->public_key().fingerprint_hex());
+            // written by hand: the hooks are not told (as an outside edit)
+            auto h = v::keyring_hooks();
+            v::set_keyring_hooks({});
+            fewer.save(K);
+            v::set_keyring_hooks(h);
+            auto read = v::Keyring::load(K);
+            v::Policy loose;
+            loose.min_piv = 1;
+            expect_err("a pinned key gone by hand: the seal refused", Errc::Policy, [&] { v::check_policy(read.recipients(), loose); });
+            ring.save(K);   // (process not clean now: put back by hand again)
+            v::set_keyring_hooks({});
+            ring.save(K);
+            v::set_keyring_hooks(h);
+        }
+        // Two paper keys (a stranger hiding behind the real code): Trust refuses.
+        {
+            auto two = v::Keyring::load(K);
+            auto extra = v::SoftwareKey::generate();
+            two.add(entry(v::KeyKind::Recovery, extra->public_key(), "Paper 2", ""));
+            expect_err("two paper keys: Trust refused", Errc::Keyring, [&] { kp::trust(two, K); });
+        }
+        v::set_keyring_hooks({});
+        unsetenv("SAMSON_KEYPIN_NO_SECRET");
+    }
+
+    // ── s018: strangers -- a sealed file naming a key not in the keyring ─────
+    {
+        auto evil = v::SoftwareKey::generate();
+        auto with_evil = rs;
+        with_evil.push_back({v::KeyKind::Piv, evil->public_key(), "stranger"});
+        const fs::path f = T / "stranger.smsn";
+        {
+            std::istringstream in("hello");
+            std::ofstream out(f, std::ios::binary);
+            v::seal_stream(in, out, with_evil);
+        }
+        c::Entry e;
+        e.id = "x";
+        e.kind = "file";
+        e.sealed = f.string();
+        const auto r = c::health::quick(e, rs);
+        check("quick check: a stranger among the keys is a problem", !r.ok && r.note.find("not in your keyring") != std::string::npos, r.note);
     }
 
     fs::remove_all(T);

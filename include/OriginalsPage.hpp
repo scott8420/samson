@@ -132,6 +132,8 @@ private:
     bool                    m_view_rev = false;
     bool                    m_looked = false;    // a look has finished (verdicts are real)
     std::int64_t            m_looked_at = 0;     // when (monotonic seconds)
+    bool                    m_keep_status = false;   // s017: the next look keeps the last run's status line
+    std::uint64_t           m_total = 0;         // s017: the run's whole, when known (Copy to Second Home) -- for "X of Y"
     std::set<std::string>   m_sel;
     bool                    m_painting = false;
     bool                    m_running = false;

@@ -86,6 +86,18 @@ Check quick(const Entry& e, const std::vector<v::Recipient>& rs) {
         if (pos < 0 || ec) return result(e, "quick", false, "cannot be read");
         std::set<std::string> named;
         for (const auto& s : st) named.insert(s.fp_hex);
+        // s018 (keyring integrity, layer 3): a key in the file that is not
+        // in the keyring -- sealed while the keyring held a stranger, or a
+        // key since removed. Either way: look at it.
+        std::set<std::string> mine;
+        for (const auto& r : rs) mine.insert(r.key.fingerprint_hex());
+        std::size_t strangers = 0;
+        for (const auto& s2 : st)
+            if (s2.type != v::stanza_type(v::KeyKind::Catalog) && !mine.count(s2.fp_hex)) ++strangers;
+        if (strangers)
+            return result(e, "quick", false, "also sealed to " + std::to_string(strangers) +
+                                                 (strangers == 1 ? " key" : " keys") +
+                                                 " not in your keyring -- a key since removed, or not yours (Keys page)");
         std::size_t missing = 0;
         for (const auto& r : rs)
             if (!named.count(r.key.fingerprint_hex())) ++missing;

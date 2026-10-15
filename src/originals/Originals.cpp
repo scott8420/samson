@@ -122,7 +122,7 @@ void copy_one(const fs::path& from, const fs::path& to, const std::function<void
         }
         if (!ok) break;
         done += static_cast<std::uint64_t>(n);
-        if (progress) progress(done);
+        if (progress) progress(static_cast<std::uint64_t>(n));   // s017: bytes just read (every progress here: increments)
     }
     if (ok && ::fsync(out) != 0) { ok = false; why = std::string("fsync: ") + std::strerror(errno); }
     ::close(in);
@@ -238,6 +238,24 @@ std::optional<fs::path> copy_of(const fs::path& sealed, const fs::path& home, co
     const auto rel = canon(sealed).lexically_relative(canon(hp.sealed));
     if (rel.empty() || *rel.begin() == "..") return std::nullopt;
     return home / rel;
+}
+
+std::uint64_t mirror_plan(const fs::path& home, const hot::Paths& hp) {
+    // s017: what Copy to Second Home will copy (size + date differ, or not
+    // there) -- for "X of Y MB". A look only: names and sizes, nothing read.
+    std::uint64_t total = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(hp.sealed, fs::directory_options::none, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (skip_mirror(name)) { if (it->is_directory()) it.disable_recursion_pending(); continue; }
+        std::error_code e2;
+        if (!it->is_regular_file(e2) || it->is_symlink(e2)) continue;
+        const fs::path to = home / it->path().lexically_relative(hp.sealed);
+        const auto sz = it->file_size(e2);
+        if (fs::is_regular_file(to, e2) && fs::file_size(to, e2) == sz && mtime_of(to) == mtime_of(it->path())) continue;
+        total += sz;
+    }
+    return total;
 }
 
 MirrorResult mirror(const fs::path& home, bool verify, const hot::Paths& hp, const std::function<void(std::uint64_t)>& progress,
@@ -554,15 +572,13 @@ std::string sha256_file(const fs::path& f, const std::function<void(std::uint64_
     if (fd < 0) throw std::runtime_error(std::strerror(errno));
     vault::crypto::Sha256 h;
     std::vector<std::uint8_t> buf(kBuf);
-    std::uint64_t done = 0;
     for (;;) {
         if (stopped(stop)) break;
         const ssize_t n = ::read(fd, buf.data(), buf.size());
         if (n < 0) { if (errno == EINTR) continue; const int e = errno; ::close(fd); throw std::runtime_error(std::strerror(e)); }
         if (n == 0) break;
         h.update(buf.data(), static_cast<std::size_t>(n));
-        done += static_cast<std::uint64_t>(n);
-        if (progress) progress(done);
+        if (progress) progress(static_cast<std::uint64_t>(n));
     }
     ::close(fd);
     return vault::hex_encode(h.final());
@@ -573,7 +589,6 @@ bool same_bytes(const fs::path& a, const fs::path& b, const std::function<void(s
     std::ifstream x(a, std::ios::binary), y(b, std::ios::binary);
     if (!x || !y) throw std::runtime_error("cannot read " + (!x ? a : b).string());
     std::vector<char> p(kBuf), q(kBuf);
-    std::uint64_t done = 0;
     for (;;) {
         if (stopped(stop)) return false;
         x.read(p.data(), static_cast<std::streamsize>(p.size()));
@@ -582,8 +597,7 @@ bool same_bytes(const fs::path& a, const fs::path& b, const std::function<void(s
         if (n != m) return false;
         if (n == 0) return true;
         if (std::memcmp(p.data(), q.data(), static_cast<std::size_t>(n)) != 0) return false;
-        done += static_cast<std::uint64_t>(n);
-        if (progress) progress(done);
+        if (progress) progress(static_cast<std::uint64_t>(n));
     }
 }
 

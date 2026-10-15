@@ -5,12 +5,14 @@
 //   ~/.config/samson/keyring.json   (0600, written atomically)
 //
 // Nothing secret is in it. What matters is that nobody swaps a key in it:
-// a replaced public key means future seals go to someone else. (Backlog:
-// pin the fingerprints somewhere off-machine -- they are on the paper.)
+// a replaced public key means future seals go to someone else. s018: the
+// hooks below let the app pin it (catalog/KeyPin.hpp) -- vault itself stays
+// free of GNOME Keyring.
 
 #include "vault/Keys.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -41,5 +43,17 @@ public:
 private:
     std::vector<KeyEntry> m_e;
 };
+
+// s018 (keyring integrity): set once per process by keypin::install().
+// `loaded` after every Keyring::load (a missing file too), `saved` after
+// every Keyring::save, `guard` inside check_policy -- every seal's door --
+// and throws Errc::Policy for a recipient that is not pinned. The first two
+// never stop a load or a save (their problems are theirs to report).
+struct KeyringHooks {
+    std::function<void(const Keyring&, const std::filesystem::path&)> loaded, saved;
+    std::function<void(const std::vector<Recipient>&)>                guard;
+};
+void set_keyring_hooks(KeyringHooks h);
+const KeyringHooks& keyring_hooks();
 
 }  // namespace samson::vault

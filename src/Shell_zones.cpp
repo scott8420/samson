@@ -11,6 +11,10 @@
 #include <gtkmm/overlay.h>
 #include <glibmm/main.h>
 #include <gdkmm/cursor.h>
+#include <gdkmm/display.h>
+#include <gdkmm/monitor.h>
+#include <giomm/listmodel.h>
+#include <algorithm>
 #include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/headerbar.h>
 #include <gtkmm/label.h>
@@ -22,6 +26,26 @@ namespace samson {
 void Shell::build_shell() {  // zone: window, header, panels, sidebar + stack
     set_title("Samson");
     m_prefs = load_window_prefs();
+    // s017 (Scott's screen: the Originals page's status line sat below the
+    // window's bottom edge): a remembered size never larger than the biggest
+    // screen there is -- the window's foot (status lines, progress) stays in
+    // view. The title bar and GNOME's top bar take some of it.
+    {
+        int mw = 0, mh = 0;
+        if (auto d = Gdk::Display::get_default()) {
+            auto ms = d->get_monitors();
+            for (guint i = 0; ms && i < ms->get_n_items(); ++i)
+                if (auto m = std::dynamic_pointer_cast<Gdk::Monitor>(ms->get_object(i))) {
+                    Gdk::Rectangle g;
+                    m->get_geometry(g);
+                    mw = std::max(mw, g.get_width());
+                    mh = std::max(mh, g.get_height());
+                }
+        }
+        if (mh > 0 && m_prefs.height > mh - 64) m_prefs.height = std::max(480, mh - 64);
+        if (mw > 0 && m_prefs.width > mw) m_prefs.width = std::max(640, mw - 32);
+        if (auto lg = log::get(log::Area::App)) lg->info("window: {}x{} (largest screen {}x{})", m_prefs.width, m_prefs.height, mw, mh);
+    }
     set_default_size(m_prefs.width, m_prefs.height);
     if (m_prefs.maximized) maximize();
 
@@ -95,6 +119,17 @@ void Shell::build_shell() {  // zone: window, header, panels, sidebar + stack
     m_rhandle->changed = [this] { sync_panel_toggles(); refresh_info(); };
     sync_panel_toggles();
     m_info.close = [this] { set_panel(false, false); };
+    // s017: the Cheat Sheet -- the toggle at the panel's top, or F2.
+    m_info.set_cheat(m_prefs.cheat);
+    m_info.cheat_toggled = [this] {
+        if (auto lg = log::get(log::Area::App)) lg->info("cheat sheet: {}", m_info.cheat() ? "on" : "off");
+        refresh_info();
+        save_prefs();
+    };
+    m_info.go_page = [this](const std::string& page) {
+        if (auto lg = log::get(log::Area::App)) lg->info("cheat sheet: link to {}", page);
+        on_side_pick(page, "");
+    };
     m_info.set_title("Info");
     m_info.clear("Pick something to see what Samson knows of it.");
 
@@ -410,6 +445,12 @@ void Shell::build_keys_page() {  // zone: the Keys page
     m_keys_tools_s.append(m_keys_setup);
     m_keys_tools_s.append(m_keys_paper);
     m_keys_tools_s.append(m_keys_refresh);
+    // s018: Trust the Keyring… -- only while keyring.json differs from its pin.
+    m_keys_trust.set_tool("security-high-symbolic", "Trust", "Trust the Keyring… -- after a change outside Samson: "
+                                                             "each YubiKey checked against itself, then the paper code");
+    m_keys_trust.signal_clicked().connect([this] { on_trust_keyring(); });
+    m_keys_trust.set_visible(false);
+    m_keys_tools_e.append(m_keys_trust);
     m_keys_tools_e.append(m_keys_howto);
     m_keys_tools_e.append(m_keys_lock);
     m_keys_tools_e.append(m_keys_test);
@@ -432,6 +473,10 @@ Glib::RefPtr<Gio::Menu> Shell::build_menu() {  // zone: hamburger model
     auto keys = Gio::Menu::create();
     keys->append("Lock", "win.lock");
     menu->append_section(keys);
+
+    auto danger = Gio::Menu::create();   // s019: its own section, away from the everyday items
+    danger->append("Start Over…", "win.start-over");
+    menu->append_section(danger);
 
     auto app = Gio::Menu::create();
     app->append("Preferences", "win.preferences");

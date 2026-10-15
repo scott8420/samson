@@ -117,8 +117,13 @@ struct MirrorResult {
 // skipped. Nothing in `home` is ever deleted; `only_there` counts what is
 // there and no longer in sealed/. `verify`: a copy of the same size and date
 // is also read byte for byte, and copied again if it differs (bit rot).
+// `progress` (here and everywhere in originals): the bytes JUST read -- an
+// increment, never a running total (s017: the page added running totals and
+// said "133 GB read" for 0.5 GB).
 MirrorResult mirror(const fs::path& home, bool verify = false, const hot::Paths& hp = paths_now(),
                     const std::function<void(std::uint64_t)>& progress = {}, const std::atomic<bool>* stop = nullptr);
+// The bytes mirror(home, false) will copy -- a look only (sizes and dates).
+std::uint64_t mirror_plan(const fs::path& home, const hot::Paths& hp = paths_now());
 
 // What the gate and `revised` read: every file and folder item, newest
 // first, a folder WITH its listing (Catalog::items() leaves listings out).

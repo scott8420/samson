@@ -52,11 +52,13 @@ Shell::Shell()
       m_keys_result("keys.result"),
       m_keys_setup("keys.setup"),
       m_keys_paper("keys.paper"),
-      m_keys_howto("keys.howto") {
+      m_keys_howto("keys.howto"),
+      m_keys_trust("keys.trust") {
     set_name("shell.window");
 }
 
 Shell::~Shell() {
+    if (m_reset_thread.joinable()) m_reset_thread.join();   // s019: a Start Over in flight finishes first
     if (m_screen_sub) {
         if (GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr)) {
             g_dbus_connection_signal_unsubscribe(bus, m_screen_sub);

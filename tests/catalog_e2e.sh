@@ -371,6 +371,113 @@ else
     echo "  (skipped: sqlite3 or python3-cryptography missing)"
 fi
 
+echo "-- s018: keyring integrity (the pin, the YubiKeys themselves, Trust) --"
+expect "keys check: pinned, both YubiKeys match themselves" S keys check
+has "pinned -- keyring.json is what Samson last saved" "... pinned"
+has "kept in: GNOME Keyring" "... a copy in GNOME Keyring"
+has "kept in: .*keyring.pin" "... and in keyring.pin"
+[[ $(grep -c "matches the YubiKey" "$w/out") == 2 ]] && ok "... both YubiKeys: their keys match" || { bad "both match"; cat "$w/out"; }
+secret-tool search --all keyring "$ring" 2>/dev/null | grep -q "Samson keyring pin" && ok "GNOME Keyring holds the pin (secret-tool)" || bad "GNOME Keyring holds the pin"
+cp "$ring" "$w/good.json"
+# A stranger's key put under the 5Ci's name: another token's key, by hand.
+softhsm2-util --init-token --free --label "yk-evil" --pin 123456 --so-pin 12345678 >/dev/null
+pkcs11-tool --module "$mod" --token-label "yk-evil" --login --pin 123456 --keypairgen \
+    --key-type EC:prime256v1 --id 03 --label "Key Management" --usage-derive >/dev/null 2>&1
+echo 123456 | "$cli" --module "$mod" --keyring "$w/evil.json" keys add-yubikey --serial "$(serial evil)" --label evil >/dev/null 2>&1
+python3 -I - "$ring" "$w/evil.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1])); e = json.load(open(sys.argv[2]))["keys"][0]
+for k in r["keys"]:
+    if k["label"] == "5Ci": k["pub"], k["fp"] = e["pub"], e["fp"]
+json.dump(r, open(sys.argv[1], "w"), indent=2)
+PY
+echo "a new letter" > "$w/files/after-swap.txt"
+expect_fail "swapped keyring: seal refused" S seal "$w/files/after-swap.txt"
+has "not one of your pinned keys" "... says why"
+[[ ! -e "$w/files/after-swap.txt.smsn" ]] && ok "... nothing written" || bad "nothing written"
+expect_fail "keys check: exit 1" S keys check
+has "CHANGED OUTSIDE SAMSON" "... the pin says changed"
+has "NOT PINNED" "... names the stranger"
+has "is NOT the key on the YubiKey" "... the 5Ci itself says it is not its key"
+expect_fail "keys trust: refused while a YubiKey disagrees" bash -c "printf '%s\n' '$code' | '$cli' --module '$mod' --keyring '$ring' keys trust"
+has "every YubiKey in the keyring must be plugged in and match" "... says why"
+expect_fail "hot seal (right-click) refused too" S hot seal "$w/files/after-swap.txt"
+# The file copy alone gone: GNOME Keyring's copy still says no.
+rm -f "${ring%.json}.pin"
+expect_fail "pin file deleted: GNOME Keyring's copy still refuses" S seal "$w/files/after-swap.txt"
+cp "$w/good.json" "$ring"
+expect "the good keyring back: seal works" S seal "$w/files/after-swap.txt"
+expect "... keys check clean (the file copy written again)" S keys check
+[[ -f "${ring%.json}.pin" ]] && ok "... keyring.pin is back" || bad "keyring.pin is back"
+# The review's hole: swap AND delete both copies of the pin -> not a first
+# pin from the file, but "not pinned yet": still no seal.
+python3 -I - "$ring" "$w/evil.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1])); e = json.load(open(sys.argv[2]))["keys"][0]
+for k in r["keys"]:
+    if k["label"] == "5Ci": k["pub"], k["fp"] = e["pub"], e["fp"]
+json.dump(r, open(sys.argv[1], "w"), indent=2)
+PY
+rm -f "${ring%.json}.pin"; secret-tool clear keyring "$ring" 2>/dev/null
+echo "x" > "$w/files/after-wipe.txt"
+expect_fail "swap + both pins wiped: seal still refused" S seal "$w/files/after-wipe.txt"
+has "not pinned yet" "... 'not pinned yet', never a pin taken from the file"
+[[ ! -f "${ring%.json}.pin" ]] && ok "... no pin written from the swapped file" || bad "no pin written from the swapped file"
+expect_fail "... and keys trust refuses (the 5Ci disagrees with itself)" bash -c "printf '%s\n' '$code' | '$cli' --module '$mod' --keyring '$ring' keys trust"
+cp "$w/good.json" "$ring"
+expect "the good keyring, no pin: trust once (both YubiKeys + paper)" bash -c "printf '%s\n' '$code' | '$cli' --module '$mod' --keyring '$ring' keys trust"
+expect "... seal works" S seal "$w/files/after-wipe.txt"
+# An honest change made by hand (the 5Ci taken out of the file): Trust.
+python3 -I - "$ring" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1])); r["keys"] = [k for k in r["keys"] if k["label"] != "5Ci"]
+json.dump(r, open(sys.argv[1], "w"), indent=2)
+PY
+expect_fail "5Ci removed by hand: changed" S keys check
+expect_fail "trust with the wrong paper code: refused" bash -c "printf 'AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA\n' | '$cli' --module '$mod' --keyring '$ring' keys trust"
+expect "trust with the paper code: pinned" bash -c "printf '%s\n' '$code' | '$cli' --module '$mod' --keyring '$ring' keys trust"
+expect "... keys check: clean" S keys check
+cp "$w/good.json" "$ring"
+expect_fail "the 5Ci back by hand: changed again (added outside Samson)" S keys check
+expect "trust again: pinned with all three" bash -c "printf '%s\n' '$code' | '$cli' --module '$mod' --keyring '$ring' keys trust"
+echo "after trust" > "$w/files/after-trust.txt"
+expect "seal works again" S seal "$w/files/after-trust.txt"
+
+# Scott's 5C NFC (s018 22:39): a YubiKey whose Samson key is NOT in slot 9d
+# (an early setup) must still read as "matches" -- the key is on it.
+softhsm2-util --init-token --free --label "yk-old" --pin 123456 --so-pin 12345678 >/dev/null
+pkcs11-tool --module "$mod" --token-label "yk-old" --login --pin 123456 --keypairgen \
+    --key-type EC:prime256v1 --id 01 --label "PIV AUTH key" --usage-derive >/dev/null 2>&1
+echo 123456 | "$cli" --module "$mod" --keyring "$w/old.json" keys add-yubikey --serial "$(serial old)" --label old >/dev/null 2>&1
+"$cli" --module "$mod" --keyring "$w/old.json" keys check >"$w/out" 2>&1
+has "yubikey old (.*): matches the YubiKey" "a key outside slot 9d: still 'matches the YubiKey'"
+echo "-- s019: Start Over (samson-cli reset) --"
+export SAMSON_HOT_DIR="$w/hot"
+echo "keep me" > "$SAMSON_HOT_DIR/seal/waiting-to-seal.txt" 2>/dev/null || { mkdir -p "$SAMSON_HOT_DIR/seal"; echo "keep me" > "$SAMSON_HOT_DIR/seal/waiting-to-seal.txt"; }
+n_sealed=$(find "$SAMSON_HOT_DIR/sealed" -type f | wc -l)
+expect "reset: a look" S reset
+has "THIS IS DESTRUCTIVE" "... says it is destructive"
+has "sealed files" "... counts the sealed files"
+has "Stays: your keys" "... says what stays"
+has "A look only -- nothing changed" "... and that nothing changed"
+[[ $(find "$SAMSON_HOT_DIR/sealed" -type f | wc -l) == "$n_sealed" ]] && ok "... nothing moved" || bad "a look moved something"
+expect_fail "reset --yes, the wrong words: refused" bash -c "printf 'start over\n' | '$cli' --module '$mod' --keyring '$ring' reset --yes"
+has "not confirmed -- nothing changed" "... nothing changed"
+[[ $(find "$SAMSON_HOT_DIR/sealed" -type f | wc -l) == "$n_sealed" && $n_sealed -gt 0 ]] && ok "... the sealed files still there ($n_sealed)" || bad "sealed still there"
+expect "reset --yes, START OVER, PIN + touch" bash -c "printf 'START OVER\n123456\n' | '$cli' --module '$mod' --keyring '$ring' reset --yes"
+has "started over:" "... says it started over"
+[[ -d "$SAMSON_HOT_DIR/sealed" && -z "$(ls -A "$SAMSON_HOT_DIR/sealed")" ]] && ok "sealed/ is there, empty" || bad "sealed/ empty"
+[[ -z "$(ls -A "$SAMSON_HOT_DIR/seal-done" 2>/dev/null)" ]] && ok "seal-done/ empty" || bad "seal-done empty"
+[[ -z "$(ls -A "$catdir" 2>/dev/null)" ]] && ok "the catalog folder empty" || { bad "catalog empty"; ls -A "$catdir"; }
+[[ -f "$SAMSON_HOT_DIR/seal/waiting-to-seal.txt" ]] && ok "the hot folder's waiting file stays (yours)" || bad "hot folder file stays"
+[[ -f "$ring" && -f "${ring%.json}.pin" ]] && ok "the keyring and its pin stay" || bad "keyring stays"
+[[ $(find "$XDG_DATA_HOME/Trash/files" -mindepth 1 -maxdepth 1 | wc -l) -gt 0 ]] && ok "it all went to GNOME's Trash (restorable)" || bad "went to the Trash"
+S catalog status >"$w/out" 2>&1; ! grep -q "held until" "$w/out" && ok "the catalog's unlock ended" || bad "lease ended"
+echo "after" > "$w/files/after-reset.txt"
+expect "after Start Over: a seal works" S seal "$w/files/after-reset.txt"
+expect "reset again: nothing to clear (only the new seal's catalog)" S reset
+rm -f "$SAMSON_HOT_DIR/seal/waiting-to-seal.txt"
+
 echo "-- logs / leaks --"
 ! grep -rqa "Return_Final\|aunt" "$catdir" && ok "after all that: no name in the clear on disk" || bad "no name in the clear on disk"
 

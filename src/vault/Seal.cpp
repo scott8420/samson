@@ -2,6 +2,7 @@
 #include "vault/Crypto.hpp"
 #include "vault/Error.hpp"
 #include "vault/Format.hpp"
+#include "vault/Keyring.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -33,6 +34,8 @@ void check_policy(const std::vector<Recipient>& rs, const Policy& p) {
                     "seal refused: needs " + std::to_string(p.min_piv) + " YubiKey and " +
                     std::to_string(p.min_recovery) + " recovery recipient(s), got " +
                     std::to_string(piv) + " and " + std::to_string(rec));
+    // s018: every recipient must be one of the pinned keys (keypin::install).
+    if (const auto& g = keyring_hooks().guard) g(rs);
 }
 
 namespace {

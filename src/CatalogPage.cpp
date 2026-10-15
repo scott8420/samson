@@ -667,7 +667,16 @@ void CatalogPage::on_event(const core::RunEvent& e) {
             const bool failed = e.type == T::Failed;
             const bool cancelled = m_stop && *m_stop;
             if (k == Kind::Unlock) {
-                if (failed) status("The catalog was not unlocked: " + e.msg, "error");
+                if (failed) {
+                    // s019 (Scott's screen, s018 22:31): the catalog saves itself sealed, so
+                    // the keyring's pin stops it too -- say so in this page's words.
+                    if (e.msg.find("not pinned yet") != std::string::npos)
+                        status("The catalog was not unlocked: your keyring needs Trust first -- Keys page (Ctrl+5) -> Trust, once.", "error");
+                    else if (e.msg.find("pinned") != std::string::npos)
+                        status("The catalog was not unlocked: the keyring changed outside Samson -- look on the Keys page (Ctrl+5).", "error");
+                    else
+                        status("The catalog was not unlocked: " + e.msg, "error");
+                }
                 else {
                     m_key = std::move(m_unlock_res->key);
                     m_cat = std::move(m_unlock_res->cat);

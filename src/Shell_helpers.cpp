@@ -313,6 +313,21 @@ void Shell::repaint_keys() {  // helper: the Keys page
     int piv = 0, rec = 0;
     m_plugged.clear();
     for (const auto& t : toks) m_plugged.insert(t.serial);
+    // s018 (keyring integrity): keyring.json against its pin, and each
+    // plugged-in YubiKey against the keyring's key for it (no PIN needed).
+    m_pin = keypin::status(m_ring, v::Keyring::default_path());
+    m_devices = keypin::check_devices(m_mod, m_ring);
+    for (const auto& d : m_devices) {
+        if (d.result == keypin::Device::Result::Matches) m_keys_confirmed.insert(d.fp);
+        else if (d.result == keypin::Device::Result::Differs || d.result == keypin::Device::Result::NoKey) m_keys_confirmed.erase(d.fp);
+    }
+    if (auto lg = log::get(log::Area::Keys)) {
+        int bad = 0;
+        for (const auto& d : m_devices) bad += d.result == keypin::Device::Result::Differs;
+        lg->info("keyring pin: {}, {} not pinned, {} gone; {} YubiKey(s) differ", keypin::state_name(m_pin.state),
+                 m_pin.added.size(), m_pin.gone.size(), bad);
+    }
+    std::set<std::string> unpinned(m_pin.added.begin(), m_pin.added.end());
     for (const auto& e : m_ring.entries()) {
         (e.kind == v::KeyKind::Piv ? piv : rec)++;
         bool plugged = false;
@@ -329,7 +344,21 @@ void Shell::repaint_keys() {  // helper: the Keys page
         fp->add_css_class("monospace");
         fp->set_tooltip_text("Fingerprint");
         card.body->append(*fp);
+        const keypin::Device* dev = nullptr;
+        for (const auto& d : m_devices) if (d.fp == e.key.fingerprint_hex()) dev = &d;
+        if (unpinned.count(e.key.fingerprint_hex()))
+            widgets::card_status(card, widgets::Dot::Bad, "Not pinned -- put in the keyring outside Samson")
+                ->set_tooltip_text("Samson will not seal to it. If you did not add it, remove it (the trash can).");
         if (!piv_key) widgets::card_status(card, widgets::Dot::On, "Ready -- opens anything, by hand");
+        else if (dev && dev->result == keypin::Device::Result::Differs)
+            widgets::card_status(card, widgets::Dot::Bad, "NOT the key on this YubiKey")
+                ->set_tooltip_text("The keyring's key for serial " + e.serial + " is " + e.key.fingerprint_hex().substr(0, 16) +
+                                   "…; the YubiKey holds " + dev->device_fp.substr(0, 16) + "…. The keyring was changed.");
+        else if (dev && dev->result == keypin::Device::Result::NoKey)
+            widgets::card_status(card, widgets::Dot::Warn, "Plugged in -- no Samson key on it (slot 9d)");
+        else if (plugged && dev && dev->result == keypin::Device::Result::Matches)
+            widgets::card_status(card, widgets::Dot::On, "Plugged in · its key matches")
+                ->set_tooltip_text("The key on the YubiKey is the keyring's key for it -- checked just now, no PIN needed");
         else if (plugged) widgets::card_status(card, widgets::Dot::On, "Plugged in");
         else if (!tok_err.empty()) widgets::card_status(card, widgets::Dot::Warn, "Can't check", "dim-label")->set_tooltip_text(tok_err);
         else widgets::card_status(card, widgets::Dot::Off, "Not plugged in", "dim-label");
@@ -349,6 +378,32 @@ void Shell::repaint_keys() {  // helper: the Keys page
     else if (piv >= 2 && rec >= 1) status = "<b>Ready to seal</b> -- every file goes to both YubiKeys and the paper key.";
     else status = "<b>Not ready to seal yet</b> -- 2 YubiKeys and the paper key are needed; the keyring has " +
                   std::to_string(piv) + " YubiKey" + (piv == 1 ? "" : "s") + " and " + std::to_string(rec) + " paper key.";
+    // s018: the keyring's integrity, above everything else when it is wrong.
+    bool differs = false;
+    for (const auto& d : m_devices) differs = differs || d.result == keypin::Device::Result::Differs;
+    if (m_pin.state == keypin::State::NoPin) {
+        status = "<span weight='bold'>⚠ The keyring is not pinned yet.</span> New in this version: Samson writes down your keys' "
+                 "fingerprints so a key swapped in keyring.json cannot take your seals. Until you <b>Trust</b> it once, Samson "
+                 "seals nothing: plug in each YubiKey (one at a time is fine, Refresh each time), then Trust and type the paper code.";
+    } else if (m_pin.state == keypin::State::Changed) {
+        status = "<span foreground='#e01b24' weight='bold'>⚠ The keyring changed outside Samson.</span> Samson will not seal "
+                 "until you look: " + std::to_string(m_pin.added.size()) + " key(s) here were never pinned, " +
+                 std::to_string(m_pin.gone.size()) + " pinned key(s) are gone. If you did not change it, do not trust it -- "
+                 "remove the stranger (its card is red) or put back a good keyring.json. If you did: <b>Trust</b>.";
+    } else if (differs) {
+        status = "<span foreground='#e01b24' weight='bold'>⚠ A YubiKey does not match the keyring.</span> The keyring's key for it "
+                 "is not the one on the YubiKey -- the keyring was changed. Do not seal anything until this is put right.";
+    }
+    if (m_pin.state == keypin::State::Pinned && !m_pin.at.empty()) {
+        std::size_t yk = 0, ok = 0;
+        for (const auto& e : m_ring.entries()) if (e.kind == v::KeyKind::Piv) { ++yk; ok += m_keys_confirmed.count(e.key.fingerprint_hex()); }
+        status += "\n<span size='small'>" + widgets::ok_mark() + "Pinned since " + m_pin.at + " (" +
+                  (m_pin.stores.size() > 1 ? std::string("GNOME Keyring and a file") : m_pin.stores.front() == "file" ? "a file" : "GNOME Keyring") +
+                  ") · " + std::to_string(ok) + " of " + std::to_string(yk) + " YubiKeys checked against themselves" +
+                  (ok < yk ? " -- plug the other in once" : "") + "</span>";
+    }
+    if (!m_pin.problem.empty()) status += "\n<span size='small'>" + Glib::Markup::escape_text(m_pin.problem) + "</span>";
+    m_keys_trust.set_visible(m_pin.state == keypin::State::Changed || m_pin.state == keypin::State::NoPin);
     if (!m_module_error.empty()) status += "\n<span size='small'>" + Glib::Markup::escape_text(m_module_error) + "</span>";
     m_keys_status.set_markup(status);
     m_keys_list.set_visible(!m_ring.entries().empty());
