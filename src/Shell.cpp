@@ -11,6 +11,7 @@
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
+#include "PasswordsPage.hpp"
 #include "HealthPage.hpp"
 #include "SecretDialog.hpp"
 #include "ShortcutsDialog.hpp"
@@ -78,6 +79,7 @@ Shell::~Shell() {
 void Shell::build_ui() {
     build_shell();       // zone
     build_files_page();  // zone
+    build_passwords_page(); // zone (s020, M15 CP2: its own sidebar group, Ctrl+0)
     build_containers_page(); // zone
     build_archive_page(); // zone
     build_restore_page(); // zone

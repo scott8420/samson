@@ -163,6 +163,26 @@ target_compile_options(samson_catalog PRIVATE -Wall -Wextra)
 add_executable(samson_catalog_selftest tests/catalog_selftest.cpp)
 target_link_libraries(samson_catalog_selftest PRIVATE samson_catalog)
 
+# ── samson_passwords (M15, s020) -- logins, sealed like the catalog ───────────
+# s020 CP3: the 2fa.directory snapshot, built in as a C++ string (the CLI has no gresource).
+set(SAMSON_2FA_JSON "${CMAKE_CURRENT_SOURCE_DIR}/resources/data/2fa-directory.json")
+set(SAMSON_2FA_CPP  "${CMAKE_CURRENT_BINARY_DIR}/directory-data.cpp")
+add_custom_command(OUTPUT ${SAMSON_2FA_CPP}
+    COMMAND ${CMAKE_COMMAND} -DIN=${SAMSON_2FA_JSON} -DOUT=${SAMSON_2FA_CPP}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed-directory.cmake
+    DEPENDS ${SAMSON_2FA_JSON} ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed-directory.cmake
+    COMMENT "Embedding the 2fa.directory snapshot")
+add_library(samson_passwords STATIC src/passwords/Vault.cpp src/passwords/Extras.cpp src/passwords/Logins.cpp
+    src/passwords/Directory.cpp ${SAMSON_2FA_CPP})
+target_include_directories(samson_passwords PUBLIC include)
+target_include_directories(samson_passwords PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+                                                  ${SQLITE_INCLUDE_DIRS} ${LIBSECRET_INCLUDE_DIRS})
+target_link_libraries(samson_passwords PUBLIC samson_vault ${SQLITE_LINK_LIBRARIES} ${LIBSECRET_LINK_LIBRARIES})
+target_compile_options(samson_passwords PRIVATE -Wall -Wextra)
+
+add_executable(samson_passwords_selftest tests/passwords_selftest.cpp)
+target_link_libraries(samson_passwords_selftest PRIVATE samson_passwords)
+
 # ── samson_originals (M10, s014) -- removing originals, the second home ─────────
 # GTK-free; gio for the Trash only (g_file_trash -- never a delete).
 add_library(samson_originals STATIC src/originals/Originals.cpp src/originals/Place.cpp src/originals/Reset.cpp)
@@ -182,7 +202,7 @@ target_compile_options(samsond PRIVATE -Wall -Wextra)
 
 # samson-cli -- every feature without the GUI; the recovery path of last resort.
 add_executable(samson-cli cli/main.cpp)
-target_link_libraries(samson-cli PRIVATE samson_archive samson_container samson_hot samson_catalog samson_originals)
+target_link_libraries(samson-cli PRIVATE samson_archive samson_container samson_hot samson_catalog samson_originals samson_passwords)
 target_compile_options(samson-cli PRIVATE -Wall -Wextra)
 
 # One-shot vector writer (refuses if vectors exist). Not part of the app.
@@ -232,6 +252,7 @@ add_executable(samson
     # s006: Check & Restore -- the finished archives, and the listing window.
     src/RestorePage.cpp
     src/CatalogPage.cpp
+    src/PasswordsPage.cpp      # s020 (M15 CP2): Passwords
     src/HealthPage.cpp
     src/TrashPage.cpp
     src/OriginalsPage.cpp
@@ -268,6 +289,6 @@ add_executable(samson
     src/Log.cpp
 )
 target_include_directories(samson PRIVATE include ${GTKMM_INCLUDE_DIRS})
-target_link_libraries(samson     PRIVATE ${GTKMM_LIBRARIES} samson_core samson_hot samson_originals spdlog::spdlog)
+target_link_libraries(samson     PRIVATE ${GTKMM_LIBRARIES} samson_core samson_hot samson_originals samson_passwords spdlog::spdlog)
 target_link_directories(samson   PRIVATE ${GTKMM_LIBRARY_DIRS})
 target_compile_options(samson    PRIVATE ${GTKMM_CFLAGS_OTHER})

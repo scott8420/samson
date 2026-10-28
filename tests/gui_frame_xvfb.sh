@@ -77,14 +77,14 @@ chk "pulled out from the window's right edge" ini info true
 echo "-- a group folded stays folded; a pick from the sidebar --"
 start
 sw=$(sed -n 's/^sidebar-width=//p' $INI); fx=$(( sw - 15 ))                  # the chevrons' x
-xdotool mousemove $fx 179 click 1; sleep 0.8; shot 12-archives-folded     # Archives' chevron
-xdotool mousemove $fx 116 click 1; sleep 0.8                                # Containers' chevron
+xdotool mousemove $fx 242 click 1; sleep 0.8; shot 12-archives-folded     # Archives' chevron (s020: +63, Passwords above)
+xdotool mousemove $fx 179 click 1; sleep 0.8                                # Containers' chevron
 quit
 chk "folded groups remembered" bash -c "grep -q '^folded=.*archives' $INI && grep -q '^folded=.*containers' $INI"
 start; shot 13-folded-restart
-xdotool mousemove $fx 116 click 1; sleep 0.8                                # Containers open again
-xdotool mousemove $fx 179 click 1; sleep 0.8; shot 14-archives-open         # Archives open again
-xdotool mousemove 80 235 click 1; sleep 1; shot 15-beta-picked              # "beta" under Archives
+xdotool mousemove $fx 179 click 1; sleep 0.8                                # Containers open again
+xdotool mousemove $fx 242 click 1; sleep 0.8; shot 14-archives-open         # Archives open again
+xdotool mousemove 80 298 click 1; sleep 1; shot 15-beta-picked              # "beta" under Archives
 chk "a pick in the sidebar opens its page" grep -q "page: archive" $W/app.log
 quit
 chk "nothing folded now" ini folded ""

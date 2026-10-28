@@ -168,7 +168,7 @@ std::string describe(const Plan& p) {
     if (p.catalog) o << "  the catalog (everything it knows)" << (p.lease ? ", and its unlock ends" : "") << "\n";
     else if (p.lease) o << "  the catalog's unlock ends\n";
     if (p.include_home) o << "  " << n_of(p.home_files, "copy", "copies") << " in the second home\n";
-    o << "Stays: your keys (YubiKeys, paper key, keyring), containers, Preferences, archive profiles, the hot folder's waiting files.\n";
+    o << "Stays: your keys (YubiKeys, paper key, keyring), your passwords, containers, Preferences, archive profiles, the hot folder's waiting files.\n";
     if (p.only_here)
         o << "WARNING: " << n_of(p.only_here, "sealed file has", "sealed files have")
           << " no copy in the second home" << (p.home_note.empty() ? "" : " (" + p.home_note + ")")

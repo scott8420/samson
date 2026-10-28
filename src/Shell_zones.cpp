@@ -4,6 +4,7 @@
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
+#include "PasswordsPage.hpp"
 #include "HealthPage.hpp"
 #include "ContainersPage.hpp"
 #include "Log.hpp"
@@ -325,6 +326,28 @@ void Shell::build_restore_page() {  // zone: Check & Restore
     m_restore = std::make_unique<RestorePage>(std::move(h));
     m_restore->build();
     add_page(*m_restore, "restore", "Check & Restore", m_restore->tools_start(), m_restore->tools_end());
+}
+
+void Shell::build_passwords_page() {  // zone: Passwords (M15 CP2, s020)
+    PasswordsPage::Host h;
+    h.runner = &m_runner;
+    h.wake = [this] { m_dispatch.emit(); };
+    h.other_busy = [this] { return busy_now(); };
+    h.task_started = [this] { m_sink = [this](const core::RunEvent& e) { m_passwords->on_event(e); }; update_actions(); };
+    h.task_ended = [this] { m_sink = nullptr; update_actions(); };
+    h.unlock = [this](std::function<void()> then) { unlock(std::move(then)); };
+    h.identity = [this] { return static_cast<const vault::Identity*>(m_identity.get()); };
+    h.recipients = [this] { return m_ring.recipients(); };
+    h.yubikeys = [this] {
+        std::vector<std::string> out;
+        for (const auto& e : m_ring.entries()) if (e.kind == vault::KeyKind::Piv) out.push_back(e.label);
+        return out;
+    };
+    h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
+    h.changed = [this] { queue_sidebar(); refresh_info(); update_undo_ui(); update_actions(); };
+    m_passwords = std::make_unique<PasswordsPage>(std::move(h));
+    m_passwords->build();
+    add_page(*m_passwords, "passwords", "Passwords", m_passwords->tools_start(), m_passwords->tools_end());
 }
 
 void Shell::build_catalog_page() {  // zone: Catalog (M8, s012)

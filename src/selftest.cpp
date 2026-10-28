@@ -820,7 +820,7 @@ int main() {
     {
         namespace sc2 = samson::core;
         const auto& rs = sc2::recipes();
-        check("recipes: Scott's eleven", rs.size() == 11, std::to_string(rs.size()));
+        check("recipes: Scott's eleven + five for passwords (s020)", rs.size() == 16, std::to_string(rs.size()));
         std::set<std::string> pages(sc2::recipe_pages().begin(), sc2::recipe_pages().end());
         // Every key a recipe names is a real shortcut (as the Keyboard Shortcuts window shows it).
         std::set<std::string> keys;

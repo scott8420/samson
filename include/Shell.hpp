@@ -61,6 +61,7 @@ class SecretDialog;
 class ArchivePage;
 class RestorePage;
 class CatalogPage;
+class PasswordsPage;
 class HealthPage;
 class TrashPage;
 class OriginalsPage;
@@ -97,6 +98,7 @@ private:
     void build_restore_page();                   // category: zone: Check & Restore (RestorePage)
     void build_containers_page();                // category: zone: Containers (ContainersPage, M5)
     void build_catalog_page();                   // category: zone: Catalog (CatalogPage, M8)
+    void build_passwords_page();                 // category: zone: Passwords (PasswordsPage, M15 CP2)
     void build_originals_page();                 // category: zone: Originals (s016, M10 CP4)
     void build_trash_page();                     // category: zone: Samson Trash (s014, M10 CP3a)
     void build_health_page();                    // category: zone: Health (HealthPage, M9 CP4)
@@ -150,6 +152,7 @@ private:
     bool on_archive_page() const;                // category: helper: Undo goes to its journal
     bool on_containers_page() const;             // category: helper: ... and this one to its own
     bool on_keys_page() const;                   // category: helper: ... and the Keys page to the keyring's (s008)
+    bool on_passwords_page() const;              // category: helper: ... and Passwords to its own (s020)
     void sync_ring();                            // category: helper: m_ring := the store's, after a step
     bool on_close_request_shell();               // category: handler: X / Quit -- ask if a run is going
     std::vector<std::string> selected_ids() const;   // category: helper
@@ -299,6 +302,7 @@ private:
     std::unique_ptr<RestorePage>     m_restore;
     std::unique_ptr<ContainersPage>  m_containers;
     std::unique_ptr<CatalogPage>     m_catalog;
+    std::unique_ptr<PasswordsPage>   m_passwords;  // s020 (M15 CP2): logins, under the YubiKeys
     std::unique_ptr<HealthPage>      m_health;
     std::unique_ptr<OriginalsPage>   m_originals; // s016 (M10 CP4): kept originals and their verdicts
     std::unique_ptr<TrashPage>       m_trash;     // s014 (M10 CP3a): Samson Trash

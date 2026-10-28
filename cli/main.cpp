@@ -33,6 +33,8 @@
 //   samson-cli originals [review] | home [DIR|--clear] | mirror [--verify] | clean [--yes] | revised | file
 //                                        (s014, M10: removing originals; the second home)
 //   samson-cli catalog scan DIR...       (older sealed files: name, size, date, where -- no key)
+//   samson-cli pw status | unlock | lock | list | search | show | add | edit | rm | restore | purge |
+//                 history | gen | import FILE.csv   (s020, M15: passwords; the lease is 24 h or logout)
 //   samson-cli hot status                (M6: the hot folder -- folders, files waiting, samsond running?)
 //   samson-cli hot seal PATH...          (M6: right-click Seal -- like the hot folder: the seal into
 //                                         ~/Samson/sealed, the original into ~/Samson/seal-done; a folder
@@ -41,6 +43,8 @@
 // Global: --keyring PATH, --module PATH (PKCS#11 module, default libykcs11).
 
 #include "catalog/KeyPin.hpp"
+#include "passwords/Passwords.hpp"
+#include "passwords/Directory.hpp"
 #include "originals/Reset.hpp"
 #include "archive/Archive.hpp"
 #include "catalog/Catalog.hpp"
@@ -59,6 +63,8 @@
 #include "vault/Seal.hpp"
 
 #include <fnmatch.h>
+#include <openssl/crypto.h>
+#include <sys/vfs.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -93,7 +99,9 @@ struct Args {
 
 Args parse(int argc, char** argv) {
     static const std::set<std::string> with_value = {"--keyring", "--module", "--serial", "--label", "-o",
-                                                     "--outbox", "--part-size", "--size", "--for", "--older", "--count"};
+                                                     "--outbox", "--part-size", "--size", "--for", "--older", "--count",
+                                                     "--title", "--user", "--url", "--group", "--notes", "--protection",
+                                                     "--keys", "--length"};
     Args a;
     for (int i = 1; i < argc; ++i) {
         std::string s = argv[i];
@@ -1522,6 +1530,278 @@ int reset_cmd(Ctx& c, const Args& a) {
     return r.problems.empty() ? 0 : 1;
 }
 
+// ── s020 (M15): passwords ───────────────────────────────────────────────────
+namespace pwd = samson::passwords;
+
+const v::Identity* pw_reader(Ctx& c, const Args& a, const pwd::KeyFile& k) {
+    if (a.flag("--recovery") || a.flag("--yubikey")) return opening_identities(c, a.flag("--recovery"))[0];
+    pwd::lease::Status st;
+    auto key = pwd::lease::take(k, &st);
+    if (!key) {
+        std::string why = st.problem.empty() ? (st.expires ? "the lease ran out " + until(st.expires) : "no lease")
+                                             : st.problem;
+        throw std::runtime_error("passwords are locked (" + why + ") -- samson-cli pw unlock");
+    }
+    auto* raw = key.get();
+    c.held.push_back(std::move(key));
+    return raw;
+}
+
+pwd::Vault pw_vault(Ctx& c, const Args& a) {
+    const auto p = pwd::default_paths();
+    if (!pwd::has_key(p)) throw std::runtime_error("no passwords yet -- samson-cli pw unlock (PIN + touch) starts them");
+    const auto k = pwd::load_key(p);
+    const v::Identity* id = pw_reader(c, a, k);
+    return pwd::Vault::open(p, *id, c.ring.recipients());
+}
+
+std::string pw_words(const Args& a, std::size_t from) {
+    std::string q;
+    for (std::size_t i = from; i < a.pos.size(); ++i) q += (q.empty() ? "" : " ") + a.pos[i];
+    return q;
+}
+
+void pw_line(const pwd::Login& l) {
+    std::cout << l.title;
+    if (!l.username.empty()) std::cout << "  " << l.username;
+    if (!l.url.empty()) std::cout << "  " << l.url;
+    std::cout << "  [" << pwd::describe(l.protection);
+    if (l.protection != pwd::Protection::Password)
+        std::cout << (l.keys.size() >= 2 ? ", both keys" : l.keys.size() == 1 ? ", ONE key" : ", no key named");
+    std::cout << "]  " << l.id.substr(0, 8) << "\n";
+}
+
+void pw_counts(const pwd::Counts& n) {
+    std::cout << n.logins << " logins: " << n.password_only << " password only, " << n.with_key << " password + YubiKey, "
+              << n.passkey << " passkey";
+    if (n.trashed) std::cout << " (" << n.trashed << " in Samson Trash)";
+    std::cout << "\n";
+    if (n.one_key) std::cout << "note    " << n.one_key << " with a YubiKey registered on only one of them\n";
+    if (n.no_recovery) std::cout << "note    " << n.no_recovery << " with a YubiKey but no recovery codes saved\n";
+}
+
+int pw_status(Ctx& c) {
+    const auto p = pwd::default_paths();
+    std::cout << "folder          " << p.dir.string() << "\n";
+    if (!pwd::has_key(p)) { std::cout << "passwords       none yet (samson-cli pw unlock starts them)\n"; return 0; }
+    const auto k = pwd::load_key(p);
+    std::cout << "passwords key   " << k.pub.fingerprint_hex() << " (made " << k.created << ")\n";
+    pwd::lease::Status st;
+    auto key = pwd::lease::take(k, &st);
+    if (st.held) std::cout << "lease           held until " << until(st.expires) << " or logout\n";
+    else if (!st.problem.empty()) std::cout << "lease           none -- " << st.problem << "\n";
+    else if (st.expires) std::cout << "lease           ran out " << until(st.expires) << " (removed)\n";
+    else std::cout << "lease           none (samson-cli pw unlock)\n";
+    std::error_code ec;
+    const auto sz = fs::file_size(p.db(), ec);
+    std::cout << "vault           " << (ec ? std::string("not written yet") : human(sz) + " sealed") << "\n";
+    if (key) pw_counts(pwd::Vault::open(p, *key, c.ring.recipients()).counts());
+    return 0;
+}
+
+int pw_unlock(Ctx& c, const Args& a) {
+    const auto p = pwd::default_paths();
+    const auto rs = c.ring.recipients();
+    v::check_policy(rs);
+    const auto k = pwd::load_or_create_key(p, rs);
+    auto ids = opening_identities(c, a.flag("--recovery"));
+    auto key = pwd::open_key(k, ids);
+    pwd::lease::grant(k, *key);
+    const auto st = pwd::lease::status(k);
+    std::cout << "passwords unlocked until " << until(st.expires) << " or logout (GNOME Keyring, session only)\n";
+    pw_counts(pwd::Vault::open(p, *key, rs).counts());
+    return 0;
+}
+
+int pw_lock() {
+    std::cout << (pwd::lease::end() ? "passwords locked (lease ended)\n" : "no lease was held\n");
+    return 0;
+}
+
+int pw_list(Ctx& c, const Args& a, bool search) {
+    auto vt = pw_vault(c, a);
+    auto ls = search ? vt.search(pw_words(a, 2)) : vt.list(a.flag("--trash"));
+    std::string grp = "\x01";
+    for (auto& l : ls) {
+        if (!search && l.group != grp) { grp = l.group; std::cout << (grp.empty() ? "(no group)" : grp) << "\n"; }
+        std::cout << "  ";
+        pw_line(l);
+        l.wipe();
+    }
+    std::cout << ls.size() << (ls.size() == 1 ? " login" : " logins") << "\n";
+    return 0;
+}
+
+int pw_show(Ctx& c, const Args& a) {
+    auto vt = pw_vault(c, a);
+    auto l = vt.find(pw_words(a, 2), true);
+    const bool reveal = a.flag("--reveal");
+    std::cout << "title       " << l.title << (l.trashed ? "   (in Samson Trash)" : "") << "\n"
+              << "username    " << l.username << "\n"
+              << "password    " << (reveal ? l.password : l.password.empty() ? "(none)" : "******** (--reveal shows it)") << "\n"
+              << "url         " << l.url << "\n"
+              << "group       " << l.group << "\n"
+              << "protection  " << pwd::describe(l.protection) << "\n";
+    std::cout << "yubikeys    ";
+    for (std::size_t i = 0; i < l.keys.size(); ++i) std::cout << (i ? ", " : "") << l.keys[i];
+    std::cout << (l.keys.empty() ? "(none registered)" : "") << "\n";
+    if (l.recovery.empty()) std::cout << "recovery    (none saved)\n";
+    else if (reveal) std::cout << "recovery    \n" << l.recovery << "\n";
+    else std::cout << "recovery    saved (--reveal shows them)\n";
+    if (!l.notes.empty()) std::cout << "notes       " << l.notes << "\n";
+    std::cout << "created     " << when(l.created) << "\nchanged     " << when(l.modified) << "\nid          " << l.id << "\n";
+    l.wipe();
+    return 0;
+}
+
+// Fields from the options; the password asked for (twice) or made.
+void pw_fields(pwd::Login& l, const Args& a, bool adding) {
+    if (a.flag("--title")) l.title = a.get("--title");
+    if (a.flag("--user")) l.username = a.get("--user");
+    if (a.flag("--url")) l.url = a.get("--url");
+    if (a.flag("--group")) l.group = a.get("--group");
+    if (a.flag("--notes")) l.notes = a.get("--notes");
+    if (a.flag("--protection")) l.protection = pwd::parse_protection(a.get("--protection"));
+    if (a.flag("--keys")) {
+        l.keys.clear();
+        std::istringstream in(a.get("--keys"));
+        for (std::string k; std::getline(in, k, ',');) {
+            while (!k.empty() && k.front() == ' ') k.erase(0, 1);
+            while (!k.empty() && k.back() == ' ') k.pop_back();
+            if (!k.empty()) l.keys.push_back(k);
+        }
+    }
+    if (a.flag("--generate")) {
+        pwd::GenOptions o;
+        if (a.flag("--length")) o.length = static_cast<std::size_t>(std::stoul(a.get("--length")));
+        o.symbols = !a.flag("--no-symbols");
+        l.password = pwd::generate(o);
+        std::cerr << "a new password was made (" << l.password.size() << " characters)\n";
+    } else if (adding || a.flag("--password")) {
+        std::string p1 = read_line("Password for " + l.title + ": ", true);
+        std::string p2 = read_line("Again: ", true);
+        const bool same = p1 == p2;
+        OPENSSL_cleanse(p2.data(), p2.size());
+        if (!same) { OPENSSL_cleanse(p1.data(), p1.size()); throw std::runtime_error("the two did not match -- nothing saved"); }
+        l.password = std::move(p1);
+    }
+    if (a.flag("--codes-stdin")) {
+        std::cerr << "recovery codes (end with Ctrl+D):\n";
+        std::string all((std::istreambuf_iterator<char>(std::cin)), {});
+        while (!all.empty() && (all.back() == '\n' || all.back() == ' ')) all.pop_back();
+        l.recovery = std::move(all);
+    }
+}
+
+int pw_add(Ctx& c, const Args& a) {
+    auto vt = pw_vault(c, a);
+    pwd::Login l;
+    if (!a.flag("--title") && a.pos.size() > 2) l.title = pw_words(a, 2);
+    pw_fields(l, a, true);
+    const std::string id = vt.add(l);
+    std::cout << "added \"" << l.title << "\" (" << id.substr(0, 8) << ")\n";
+    if (l.protection == pwd::Protection::Password)
+        std::cout << "tip     does this site take a YubiKey? Then add both of yours there, and save its recovery codes.\n";
+    l.wipe();
+    return 0;
+}
+
+int pw_edit(Ctx& c, const Args& a) {
+    auto vt = pw_vault(c, a);
+    auto l = vt.find(pw_words(a, 2));
+    pw_fields(l, a, false);
+    vt.update(l);
+    std::cout << "saved \"" << l.title << "\"\n";
+    if (l.protection != pwd::Protection::Password && l.keys.size() < 2)
+        std::cout << "note    only " << l.keys.size() << " YubiKey named here -- register the other one too, or a lost key locks you out\n";
+    l.wipe();
+    return 0;
+}
+
+int pw_trash(Ctx& c, const Args& a, const std::string& what) {
+    auto vt = pw_vault(c, a);
+    auto l = vt.find(pw_words(a, 2), true);
+    if (what == "rm") { vt.trash(l.id); std::cout << "\"" << l.title << "\" moved to Samson Trash (samson-cli pw restore puts it back)\n"; }
+    else if (what == "restore") { vt.restore(l.id); std::cout << "\"" << l.title << "\" is back\n"; }
+    else {
+        if (!l.trashed) throw std::runtime_error("only a login in Samson Trash can be deleted -- samson-cli pw rm first");
+        if (!a.flag("--yes")) {
+            std::cout << "would delete \"" << l.title << "\" and its history for good -- add --yes\n";
+            l.wipe();
+            return 1;
+        }
+        vt.purge(l.id);
+        std::cout << "\"" << l.title << "\" deleted for good\n";
+    }
+    l.wipe();
+    return 0;
+}
+
+int pw_history(Ctx& c, const Args& a) {
+    auto vt = pw_vault(c, a);
+    auto l = vt.find(pw_words(a, 2), true);
+    const bool reveal = a.flag("--reveal");
+    for (auto& h : vt.history(l.id)) {
+        std::cout << when(h.at) << "  " << h.field;
+        const bool secret = h.field == "password" || h.field == "recovery";
+        if (!h.old_value.empty()) std::cout << "  was: " << (secret && !reveal ? std::string("********") : h.old_value);
+        std::cout << "\n";
+        OPENSSL_cleanse(h.old_value.data(), h.old_value.size());
+    }
+    l.wipe();
+    return 0;
+}
+
+// s020 CP3: the password-only logins at sites that take a YubiKey -- where to start.
+int pw_next(Ctx& c, const Args& a) {
+    auto vt = pw_vault(c, a);
+    const auto& dir = pwd::Directory::builtin();
+    std::size_t n = 0, half = 0;
+    for (auto& l : vt.list(false)) {
+        const auto site = dir.find(l.url);
+        if (l.protection == pwd::Protection::Password && site && site->takes_key) {
+            std::cout << l.title << "  (" << pwd::host_of(l.url) << ")\n";
+            if (!site->how.empty()) std::cout << "    how: " << site->how << "\n";
+            ++n;
+        } else if (l.protection != pwd::Protection::Password && (l.keys.size() < 2 || l.recovery.empty())) {
+            std::cout << l.title << "  -- " << (l.keys.size() < 2 ? "register the other YubiKey" : "save its recovery codes") << "\n";
+            ++half;
+        }
+        l.wipe();
+    }
+    std::cout << n << " password-only login" << (n == 1 ? "" : "s") << " at sites that take a YubiKey; "
+              << half << " half done.  (2fa.directory, " << dir.as_of() << ")\n";
+    return 0;
+}
+
+int pw_gen(const Args& a) {
+    pwd::GenOptions o;
+    if (a.flag("--length")) o.length = static_cast<std::size_t>(std::stoul(a.get("--length")));
+    o.symbols = !a.flag("--no-symbols");
+    std::string p = pwd::generate(o);
+    std::cout << p << "\n";
+    OPENSSL_cleanse(p.data(), p.size());
+    return 0;
+}
+
+int pw_import(Ctx& c, const Args& a) {
+    if (a.pos.size() < 3) throw std::runtime_error("samson-cli pw import FILE.csv (KeePassXC: Database -> Export -> CSV)");
+    const fs::path csv = a.pos[2];
+    struct statfs sf{};
+    const bool tmpfs = ::statfs(csv.c_str(), &sf) == 0 && sf.f_type == 0x01021994;
+    auto vt = pw_vault(c, a);
+    auto r = pwd::read_keepassxc_csv(csv);
+    const auto ir = vt.import(std::move(r.logins));
+    std::cout << "imported " << ir.added << ", skipped " << ir.skipped << " (already here)";
+    if (ir.refused) std::cout << ", refused " << ir.refused;
+    std::cout << "\n";
+    for (const auto& n : ir.notes) std::cout << "note    " << n << "\n";
+    if (r.totp) std::cout << "note    " << r.totp << " had a TOTP code -- not imported (noted in each login)\n";
+    std::cout << "NOW     delete the CSV: every password in it is in the clear -- " << csv.string() << "\n";
+    if (!tmpfs) std::cout << "        (it is on a disk, not in memory: next time export to /dev/shm)\n";
+    return 0;
+}
+
 int usage() {
     std::cerr <<
         "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery] | yubikeys | setup --serial N --label L [--test-slot] | check | trust\n"
@@ -1542,6 +1822,13 @@ int usage() {
         "samson-cli originals trash | put-back NAME... | delete NAME... [--yes] | empty [--older DAYS] [--yes]   (Samson Trash)\n"
         "samson-cli originals file                 (s015) the originals container open: file what waits, and older ones\n"
         "samson-cli originals scan                 (s016) claim originals in seal-done by name; list what matches no seal\n"
+        "samson-cli pw status | unlock [--recovery] | lock          (s020, M15: passwords -- 24 h or logout)\n"
+        "samson-cli pw list [--trash] | search WORD... | show NAME|ID [--reveal] | history NAME|ID [--reveal]\n"
+        "samson-cli pw add NAME [--user U] [--url U] [--group G] [--notes N] [--generate [--length N] [--no-symbols]]\n"
+        "            [--protection password|password+key|passkey] [--keys \"5C NFC,5Ci\"] [--codes-stdin]\n"
+        "samson-cli pw edit NAME|ID [the same, --password asks for a new one] | rm | restore | purge --yes\n"
+        "samson-cli pw gen [--length N] [--no-symbols] | import FILE.csv   (KeePassXC's CSV export)\n"
+        "samson-cli pw next      (s020: password-only logins at sites that take a YubiKey -- where to start)\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -1606,6 +1893,23 @@ int main(int argc, char** argv) {
         }
         if (cmd == "settings") { const int r = settings_cmd(a); return r == 2 ? usage() : r; }
         if (cmd == "reset") return reset_cmd(c, a);
+        if (cmd == "pw" || cmd == "passwords") {
+            const std::string sub = a.pos.size() > 1 ? a.pos[1] : "status";
+            if (sub == "status") return pw_status(c);
+            if (sub == "unlock") return pw_unlock(c, a);
+            if (sub == "lock") return pw_lock();
+            if (sub == "list") return pw_list(c, a, false);
+            if (sub == "search") return pw_list(c, a, true);
+            if (sub == "show") return pw_show(c, a);
+            if (sub == "add") return pw_add(c, a);
+            if (sub == "edit") return pw_edit(c, a);
+            if (sub == "rm" || sub == "restore" || sub == "purge") return pw_trash(c, a, sub);
+            if (sub == "history") return pw_history(c, a);
+            if (sub == "gen") return pw_gen(a);
+            if (sub == "next") return pw_next(c, a);
+            if (sub == "import") return pw_import(c, a);
+            return usage();
+        }
         if (cmd == "originals") {
             const std::string sub = a.pos.size() > 1 ? a.pos[1] : "review";
             if (sub == "review") return originals_review(c, a);

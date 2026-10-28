@@ -3,6 +3,7 @@
 
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/checkbutton.h>
 #include <gtkmm/dropdown.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/expander.h>
@@ -21,6 +22,8 @@
 #include <gtkmm/searchentry.h>
 #include <gtkmm/stack.h>
 #include <gtkmm/stacksidebar.h>
+#include <gtkmm/spinbutton.h>
+#include <gtkmm/textview.h>
 
 #include <string>
 
@@ -47,6 +50,9 @@ using ScrolledWindow = Named<Gtk::ScrolledWindow>;
 using SearchEntry    = Named<Gtk::SearchEntry>;   // s006
 using Stack          = Named<Gtk::Stack>;
 using StackSidebar   = Named<Gtk::StackSidebar>;
+using CheckButton    = Named<Gtk::CheckButton>;   // s020: the Passwords page
+using SpinButton     = Named<Gtk::SpinButton>;    // s020
+using TextView       = Named<Gtk::TextView>;      // s020
 
 // s013 (M9): a title-bar tool -- icon over a short label, Finder style. Its
 // set_label / set_icon_name change only their own part, so a page that

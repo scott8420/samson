@@ -3,6 +3,7 @@
 #include "OriginalsPage.hpp"
 #include "ArchivePage.hpp"
 #include "CatalogPage.hpp"
+#include "PasswordsPage.hpp"
 #include "HealthPage.hpp"
 #include "ContainersPage.hpp"
 #include "RestorePage.hpp"
@@ -57,6 +58,12 @@ void Shell::queue_sidebar() {  // helper
 void Shell::repaint_sidebar() {  // helper: the groups, from what the pages hold now
     std::vector<SideGroup> g;
     g.push_back({"top", "", "", {{"files", "", "Seal & Open", "document-send-symbolic", "Drop files to seal or open them (Ctrl+1)"}}, ""});
+
+    if (m_passwords) {   // s020 (M15 CP2): daily use -- near the top
+        const bool pw_open = m_passwords->unlocked();
+        g.push_back(SideGroup{"passwords", "Passwords", "", {{"passwords", "", "Passwords", "dialog-password-symbolic",
+                              m_passwords->summary() + " (Ctrl+0)", pw_open ? widgets::Dot::On : widgets::Dot::Off}}, ""});
+    }
 
     SideGroup c{"containers", "Containers", "containers", {}, "None yet"};
     if (m_containers)
@@ -129,6 +136,7 @@ void Shell::refresh_info() {  // helper
     else if (p == "restore" && m_restore) v = m_restore->info();
     else if (p == "keys") v = keys_info();
     else if (p == "catalog" && m_catalog) v = m_catalog->info();
+    else if (p == "passwords" && m_passwords) v = m_passwords->info();
     else if (p == "health" && m_health) v = m_health->info();
     else if (p == "trash" && m_trash) v = m_trash->info();
     else if (p == "originals" && m_originals) v = m_originals->info();
@@ -237,6 +245,8 @@ void Shell::sync_header() {  // helper: the title, one line, the page's tools
         if (m_identity) sub += " · unlocked: " + m_identity_label;
     } else if (p == "catalog" && m_catalog) {
         sub = m_catalog->summary();
+    } else if (p == "passwords" && m_passwords) {
+        sub = m_passwords->summary();
     } else if (p == "health" && m_health) {
         sub = m_health->summary();
     } else if (p == "trash" && m_trash) {

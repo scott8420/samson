@@ -9,7 +9,7 @@ namespace samson::core {
 
 const std::vector<std::string>& recipe_pages() {
     static const std::vector<std::string> k = {"files", "containers", "archive", "restore", "keys",
-                                               "catalog", "health", "trash", "originals"};
+                                               "catalog", "health", "trash", "originals", "passwords"};
     return k;
 }
 
@@ -95,7 +95,51 @@ const std::vector<Recipe>& recipes() {
           "Plug in each YubiKey now and then: [Keys|keys] checks its key against the keyring (*Plugged in · its key matches*)."},
          "The paper key opens everything Samson ever sealed -- the way back in if both YubiKeys are gone."},
 
-        {"wrong", "Something looks wrong", {"health", "originals", "keys", "trash", "catalog", "containers", "archive", "restore", "files"},
+        {"passwords", "Your passwords: unlock, find, copy, add", {"passwords"},
+         {"[Passwords|passwords] (Ctrl+0) -> *Unlock…* -> PIN, touch. Open for 24 hours, or until you log out.",
+          "Type in the search box: title, user name, website, group.",
+          "Double-click a login (or *Copy*): the password is on the clipboard -- cleared after 30 seconds.",
+          "*New* -> fill in -> the round-arrow button makes a strong password -> *Save*.",
+          "Moving from KeePassXC: there, Database -> Export -> CSV; here, *Import* -> pick it -> *Delete It* when asked."},
+         "Sealed to both YubiKeys and the paper key, like your files. Samson's paper code is never kept here -- a site's recovery codes are."},
+
+        {"yubikey-how", "How your YubiKey keeps a login safe", {"passwords", "keys"},
+         {"A YubiKey holds a secret key that was made inside it. It never leaves -- not to Samson, not to a website, "
+          "not to someone who has your computer.",
+          "On a website you register the YubiKey once; the site keeps only its public half.",
+          "At sign-in the site sends a random challenge; the YubiKey signs it when you touch it; the site checks the signature.",
+          "It answers only to the site's real address -- a look-alike page made to fool you gets nothing.",
+          "In Samson your files and passwords are locked to the YubiKeys' public halves: only a YubiKey (PIN, touch) "
+          "or the paper key opens them."},
+         "Nothing secret ever leaves the device, and a fake site cannot fool it -- that is why a YubiKey beats any password."},
+
+        {"site-key", "Put your YubiKeys on a website", {"passwords"},
+         {"[Passwords|passwords] (Ctrl+0) -> pick the login. Under its name: does 2fa.directory list the site as taking "
+          "a security key -- and a link to *The site's instructions*. (*Show them* in the counts lists the ones that do.)",
+          "Sign in to the site in Brave and open its security settings -- look for *2-Step Verification*, *Security keys* or *Passkeys*.",
+          "*Add a security key* (or passkey) -> plug in the 5C NFC -> touch it when it blinks -> name it `5C NFC`.",
+          "The same again with the 5Ci. Always both -- one key is one loss away from being locked out.",
+          "The site shows recovery codes: copy them. In Samson -> *Recovery codes* -> *Add…* -> paste.",
+          "*Protected by* -> *Password + YubiKey* (or *Passkey on a YubiKey*), tick both keys -> *Save*."},
+         "The amber dot goes when a login has both keys and its recovery codes -- the goal for every site that takes one."},
+
+        {"passkey", "Passkey or security key?", {"passwords"},
+         {"Security key: you still type the password, then touch the YubiKey. More sites offer this.",
+          "Passkey on the YubiKey: no password at all -- the site asks for the YubiKey and its FIDO2 PIN, you touch it.",
+          "A passkey takes one of the YubiKey's passkey places (25 or 100, by its firmware); a security key takes none.",
+          "Some sites want to keep a passkey in the browser or on a phone -- pick the *security key* or *USB key* choice "
+          "so it goes on the YubiKey.",
+          "Either way: both YubiKeys, and save the recovery codes."},
+         "Both stop look-alike sites cold. A passkey saves typing; a security key keeps the password as a second lock."},
+
+        {"recovery-codes", "A website's recovery codes", {"passwords"},
+         {"When you add a YubiKey, most sites show a list of one-time recovery codes.",
+          "Copy them all -> [Passwords|passwords] (Ctrl+0) -> the login -> *Recovery codes* -> *Add…* -> paste -> *Save*.",
+          "Each code works once. Used one? Delete it here and *Save* -- the old list stays in *History*.",
+          "Samson's own paper code never goes here -- Samson refuses it. It stays on paper, in the safe."},
+         "Both YubiKeys lost: the recovery codes get you back into each site, and the paper key gets you back into Samson."},
+
+        {"wrong", "Something looks wrong", {"health", "originals", "keys", "passwords", "trash", "catalog", "containers", "archive", "restore", "files"},
          {"The dots: green -- fine; amber -- needs a look; red -- a problem; grey -- off, locked or not plugged in.",
           "Red in [Health|health]: *Deep Check* it again. Still red: the sealed file is damaged -- copy it back from the second home.",
           "Amber in [Originals|originals]: hover the card's line -- it says what to do (a Deep Check, Copy to Second Home…).",

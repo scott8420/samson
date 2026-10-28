@@ -4,6 +4,7 @@
 #include "ArchivePage.hpp"
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
+#include "PasswordsPage.hpp"
 #include "Log.hpp"
 #include "SecretDialog.hpp"
 #include "vault/Error.hpp"
@@ -440,8 +441,9 @@ void Shell::update_actions() {  // helper: what can be pressed now
     if (m_act_show)   m_act_show->set_enabled(m_opened_any && !m_open_dir.empty());
     if (m_act_lock)   m_act_lock->set_enabled(m_identity && !running);
     const bool arch = on_archive_page(), boxes = on_containers_page(), keys = on_keys_page();
-    if (m_act_undo)   m_act_undo->set_enabled(!running && (arch ? m_archive->journal().can_undo() : boxes ? m_containers->journal().can_undo() : keys ? m_keys_journal.can_undo() : m_journal.can_undo()));
-    if (m_act_redo)   m_act_redo->set_enabled(!running && (arch ? m_archive->journal().can_redo() : boxes ? m_containers->journal().can_redo() : keys ? m_keys_journal.can_redo() : m_journal.can_redo()));
+    const bool pws = on_passwords_page();
+    if (m_act_undo)   m_act_undo->set_enabled(!running && (pws ? m_passwords->journal().can_undo() : arch ? m_archive->journal().can_undo() : boxes ? m_containers->journal().can_undo() : keys ? m_keys_journal.can_undo() : m_journal.can_undo()));
+    if (m_act_redo)   m_act_redo->set_enabled(!running && (pws ? m_passwords->journal().can_redo() : arch ? m_archive->journal().can_redo() : boxes ? m_containers->journal().can_redo() : keys ? m_keys_journal.can_redo() : m_journal.can_redo()));
     if (m_archive) m_archive->refresh();
     if (m_containers) m_containers->refresh();
     if (m_restore) m_restore->refresh();
@@ -473,14 +475,19 @@ void Shell::sync_ring() {  // helper
     update_actions();
 }
 
+bool Shell::on_passwords_page() const {  // helper (s020)
+    return m_passwords && const_cast<widgets::Stack&>(m_stack).get_visible_child() == m_passwords.get();
+}
+
 bool Shell::on_containers_page() const {  // helper
     return m_containers && const_cast<widgets::Stack&>(m_stack).get_visible_child() == m_containers.get();
 }
 
 void Shell::update_undo_ui() {  // helper
     const bool arch = on_archive_page(), boxes = on_containers_page(), keys = on_keys_page();
-    const std::string u = arch ? m_archive->journal().undo_label() : boxes ? m_containers->journal().undo_label() : keys ? m_keys_journal.undo_label() : m_journal.undo_label();
-    const std::string r = arch ? m_archive->journal().redo_label() : boxes ? m_containers->journal().redo_label() : keys ? m_keys_journal.redo_label() : m_journal.redo_label();
+    const bool pws = on_passwords_page();
+    const std::string u = pws ? m_passwords->journal().undo_label() : arch ? m_archive->journal().undo_label() : boxes ? m_containers->journal().undo_label() : keys ? m_keys_journal.undo_label() : m_journal.undo_label();
+    const std::string r = pws ? m_passwords->journal().redo_label() : arch ? m_archive->journal().redo_label() : boxes ? m_containers->journal().redo_label() : keys ? m_keys_journal.redo_label() : m_journal.redo_label();
     if (m_edit_menu) {
         m_edit_menu->remove_all();
         m_edit_menu->append(u.empty() ? "Undo" : "Undo " + u, "win.undo");

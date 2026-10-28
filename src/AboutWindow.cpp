@@ -176,8 +176,9 @@ Gtk::Widget& AboutWindow::credits_page() {
           {"libcryptsetup", "LUKS2 containers", "LGPL-2.1+", ""},
           {"libarchive", "folders and archives bundled as tar.zst", "BSD-2-Clause", ver(archive_version_number() / 1000000, archive_version_number() / 1000 % 1000, archive_version_number() % 1000)},
           {"Zstandard", "compression, through libarchive", "BSD-3-Clause", ""},
-          {"SQLite", "the catalog (only ever opened in memory)", "Public domain", sqlite3_libversion()},
-          {"libsecret", "the catalog lease kept in GNOME Keyring", "LGPL-2.1+", ""},
+          {"SQLite", "the catalog and your passwords (only ever opened in memory)", "Public domain", sqlite3_libversion()},
+          {"libsecret", "the catalog and passwords leases kept in GNOME Keyring", "LGPL-2.1+", ""},
+          {"2fa.directory", "which websites take a security key (a snapshot, in the source)", "MIT", "2026-10-28"},
           {"spdlog", "the logs (counts, never secrets)", "MIT", ver(SPDLOG_VER_MAJOR, SPDLOG_VER_MINOR, SPDLOG_VER_PATCH)},
           {"nlohmann/json", "settings, lists, catalog entries (in the source)", "MIT", "3.11.3"},
           {"pkcs11.h from p11-kit", "the PKCS#11 interface (in the source)", "Permissive", ""}});

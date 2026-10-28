@@ -10,6 +10,7 @@
 #include "TrashPage.hpp"
 #include "HealthPage.hpp"
 #include "CatalogPage.hpp"
+#include "PasswordsPage.hpp"
 #include "OriginalsPage.hpp"
 #include "originals/Originals.hpp"
 #include "KeysHelp.hpp"
@@ -344,6 +345,7 @@ void Shell::on_undo() {  // handler
     if (m_runner.running()) return;
     if (on_archive_page()) { m_archive->undo(); return; }
     if (on_containers_page()) { m_containers->undo(); return; }
+    if (on_passwords_page()) { m_passwords->undo(); update_undo_ui(); update_actions(); return; }
     if (on_keys_page()) {
         const auto k = m_keys_journal.undo();
         if (k.done) { sync_ring(); m_keys_result.set_text("Undid: " + k.label); m_keys_result.set_visible(true); }
@@ -360,6 +362,7 @@ void Shell::on_redo() {  // handler
     if (m_runner.running()) return;
     if (on_archive_page()) { m_archive->redo(); return; }
     if (on_containers_page()) { m_containers->redo(); return; }
+    if (on_passwords_page()) { m_passwords->redo(); update_undo_ui(); update_actions(); return; }
     if (on_keys_page()) {
         const auto k = m_keys_journal.redo();
         if (k.done) { sync_ring(); m_keys_result.set_text("Redid: " + k.label); m_keys_result.set_visible(true); }

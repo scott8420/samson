@@ -3,6 +3,7 @@
 #include "OriginalsPage.hpp"
 #include "prefs/Settings.hpp"
 #include "CatalogPage.hpp"
+#include "PasswordsPage.hpp"
 #include "HealthPage.hpp"
 #include "ContainersPage.hpp"
 #include "Log.hpp"
@@ -47,7 +48,7 @@ void Shell::bind_actions() {  // bindings
         if (!m_rhandle->open()) { m_info.set_cheat(true); set_panel(false, true); return; }
         m_info.set_cheat(!m_info.cheat());
     });
-    for (const char* p : {"files", "containers", "archive", "restore", "keys", "catalog", "health", "trash", "originals"})
+    for (const char* p : {"files", "containers", "archive", "restore", "keys", "catalog", "health", "trash", "originals", "passwords"})
         add_action(std::string("page-") + p, [this, p] { on_side_pick(p, ""); });
 
     // X and Quit both come here. Closing ENDS Samson (App deletes the window
@@ -86,6 +87,7 @@ void Shell::bind_actions() {  // bindings
              (m_originals && m_stack.get_visible_child() == m_originals.get())))
             m_catalog->shown();
         if (m_health && m_stack.get_visible_child() == m_health.get() && !m_runner.running()) m_health->shown();
+        if (on_passwords_page() && !busy_now()) m_passwords->shown();   // s020: a lease held elsewhere
         if (m_trash && m_stack.get_visible_child() == m_trash.get()) m_trash->shown();
         if (m_originals && m_stack.get_visible_child() == m_originals.get() && !busy_now()) m_originals->shown();
     });
@@ -95,6 +97,7 @@ void Shell::bind_actions() {  // bindings
         if (is_active() && m_stack.get_visible_child() == &m_keys_page && !m_runner.running()) on_refresh_keys();
         if (is_active() && on_containers_page() && !m_runner.running()) m_containers->reload();
         if (is_active() && m_catalog && m_stack.get_visible_child() == m_catalog.get() && !m_runner.running()) m_catalog->shown();
+        if (is_active() && on_passwords_page() && !busy_now()) m_passwords->shown();
     });
 
     // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y from anywhere but a text box, and

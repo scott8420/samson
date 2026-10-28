@@ -75,7 +75,7 @@ quit
 echo "-- colours from settings.json: red sidebar icons --"
 echo '{"style": "light", "tiles": {"sidebar": "#ff0000"}}' > $S
 start; shot 08-red
-chk "a red sidebar icon (Catalog's)" reddish 08-red 40x40+15+310
+chk "a red sidebar icon (Catalog's)" reddish 08-red 40x40+15+373   # s020: +63, Passwords above
 quit
 
 echo "-- a broken settings.json: Samson still starts --"
