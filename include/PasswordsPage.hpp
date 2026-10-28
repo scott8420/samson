@@ -7,6 +7,8 @@
 #include "vault/Keys.hpp"
 
 #include <gtkmm/revealer.h>
+#include <gtkmm/popovermenu.h>
+#include <giomm/simpleactiongroup.h>
 
 #include <atomic>
 #include <functional>
@@ -89,6 +91,7 @@ private:
     void on_purge();
     void on_import();
     void on_show_codes();
+    void on_context(double x, double y);         // s021: right-click a login -> its menu
     bool on_link(const Glib::ustring& uri);      // CP3: "samson:ready" / "samson:all" in the ladder; a site's instructions
 
     bool check_lease();
@@ -156,6 +159,8 @@ private:
     Gtk::Box                m_tools_start{Gtk::Orientation::HORIZONTAL, 2};
     Gtk::Box                m_tools_end{Gtk::Orientation::HORIZONTAL, 2};
     std::vector<Gtk::CheckButton*> m_key_checks;     // managed, in m_keys
+    Gtk::PopoverMenu        m_menu;                    // s021: the right-click menu (parent: m_list)
+    Glib::RefPtr<Gio::SimpleActionGroup> m_actions;    // "pw.*" -- what the menu runs
 
     // The vault while unlocked. m_key must outlive m_vault (it reads with it).
     std::unique_ptr<vault::SoftwareKey> m_key;

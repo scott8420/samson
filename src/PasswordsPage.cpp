@@ -13,6 +13,8 @@
 #include <gtkmm/separator.h>
 #include <gtkmm/stringlist.h>
 #include <gtkmm/urilauncher.h>
+#include <gtkmm/gestureclick.h>
+#include <giomm/menu.h>
 #include <gtkmm/window.h>
 #include <openssl/crypto.h>
 
@@ -130,6 +132,7 @@ PasswordsPage::PasswordsPage(Host host)
 PasswordsPage::~PasswordsPage() {
     m_timer.disconnect();
     m_clip_timer.disconnect();
+    if (m_menu.get_parent()) m_menu.unparent();
     m_loaded.wipe();
 }
 
@@ -162,7 +165,7 @@ void PasswordsPage::build() {
     m_search.set_placeholder_text("Search titles, user names, websites, groups, notes");
     m_search.set_hexpand(true);
     m_search.signal_search_changed().connect([this] { on_search(); });
-    m_show_trash.set_label("Trash");
+    m_show_trash.set_label("Show Trash");   // s021 (Scott): "Trash" alone read like the toolbar's Trash button
     m_show_trash.set_tooltip_text("Show the logins in Samson Trash (Put Back, or Delete for Good)");
     m_show_trash.signal_toggled().connect([this] { on_search(); });
     row->append(m_search);
@@ -183,6 +186,21 @@ void PasswordsPage::build() {
     });
     m_list.set_activate_on_single_click(false);           // a click picks; a double-click copies the password
     m_list.signal_row_activated().connect([this](Gtk::ListBoxRow*) { on_copy(true); });
+    // s021 (Scott): a right-click menu on a login.
+    m_actions = Gio::SimpleActionGroup::create();
+    m_actions->add_action("copy-password", [this] { on_copy(true); });
+    m_actions->add_action("copy-user", [this] { on_copy(false); });
+    m_actions->add_action("open-url", [this] { on_open_url(); });
+    m_actions->add_action("trash", [this] { if (!m_loaded.trashed) on_trash(); });
+    m_actions->add_action("restore", [this] { if (m_loaded.trashed) on_trash(); });
+    m_actions->add_action("purge", [this] { on_purge(); });
+    insert_action_group("pw", m_actions);
+    m_menu.set_parent(m_list);
+    m_menu.set_has_arrow(false);
+    auto right = Gtk::GestureClick::create();
+    right->set_button(GDK_BUTTON_SECONDARY);
+    right->signal_pressed().connect([this](int, double x, double y) { on_context(x, y); });
+    m_list.add_controller(right);
     m_scroll.set_child(m_list);
     m_scroll.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
     m_scroll.set_vexpand(true);
@@ -597,6 +615,7 @@ void PasswordsPage::reload_list() {
     repaint_list();
     repaint_form();
     update_buttons();
+    if (m_host.changed) m_host.changed();      // s021: the info panel follows (a pick may have gone)
 }
 
 void PasswordsPage::repaint_state() {
@@ -626,7 +645,7 @@ void PasswordsPage::repaint_state() {
 
 void PasswordsPage::repaint_list() {
     m_painting = true;
-    while (auto* c = m_list.get_first_child()) m_list.remove(*c);
+    while (auto* r = m_list.get_row_at_index(0)) m_list.remove(*r);   // rows only: the right-click menu is a child too
     Gtk::ListBoxRow* pick = nullptr;
     for (const auto& rw : m_rows) {
         auto row = Gtk::make_managed<Gtk::ListBoxRow>();
@@ -709,6 +728,7 @@ void PasswordsPage::on_new() {
     repaint_form();
     update_buttons();
     m_title.grab_focus();
+    if (m_host.changed) m_host.changed();      // s021: the info panel -- not the last login
 }
 
 void PasswordsPage::repaint_form() {
@@ -904,7 +924,9 @@ void PasswordsPage::on_generate() {
         std::string p = pw::generate(o);
         m_pass.set_text(p);
         OPENSSL_cleanse(p.data(), p.size());
-        status("A new " + std::to_string(o.length) + "-character password is in the field -- Save keeps it (the old one stays in History).", "dim-label");
+        const bool had = !m_new_mode && !m_loaded.password.empty();
+        status("A new " + std::to_string(o.length) + "-character password is in the field -- Save keeps it" +
+               std::string(had ? " (the old one stays in History)." : "."), "dim-label");
     } catch (const std::exception& e) {
         status(e.what(), "error");
     }
@@ -1036,6 +1058,35 @@ void PasswordsPage::on_import() {
     });
 }
 
+void PasswordsPage::on_context(double x, double y) {
+    if (!m_vault || m_running) return;
+    auto* row = m_list.get_row_at_y(static_cast<int>(y));
+    if (!row) return;
+    const std::string id = row->get_name();
+    if (id != m_sel || m_new_mode) {
+        m_list.select_row(*row);               // picks it (an unsaved change is saved first)
+        if (m_sel != id) return;               // refused: the reason is showing
+    }
+    auto menu = Gio::Menu::create();
+    auto copy = Gio::Menu::create();
+    if (!m_loaded.password.empty()) copy->append("Copy Password", "pw.copy-password");
+    if (!m_loaded.username.empty()) copy->append("Copy User Name", "pw.copy-user");
+    if (!m_loaded.url.empty()) copy->append("Open Website", "pw.open-url");
+    if (copy->get_n_items()) menu->append_section(copy);
+    auto bin = Gio::Menu::create();
+    if (m_loaded.trashed) {
+        bin->append("Put Back", "pw.restore");
+        bin->append("Delete for Good…", "pw.purge");
+    } else {
+        bin->append("Move to Trash", "pw.trash");
+    }
+    menu->append_section(bin);
+    m_menu.set_menu_model(menu);
+    Gdk::Rectangle at(static_cast<int>(x), static_cast<int>(y), 1, 1);
+    m_menu.set_pointing_to(at);
+    m_menu.popup();
+}
+
 bool PasswordsPage::on_link(const Glib::ustring& uri) {
     const std::string u = uri;
     if (u == "samson:ready" || u == "samson:all") {
@@ -1109,6 +1160,9 @@ void PasswordsPage::update_buttons() {
     const bool d = dirty();
     m_save.set_sensitive(d);
     m_revert.set_sensitive(d || m_new_mode);
+    const bool editing = open && (m_new_mode || !m_sel.empty());   // s021: nothing picked -> no Save / Revert
+    m_save.set_visible(editing);
+    m_revert.set_visible(editing);
     m_open_url.set_sensitive(!std::string(m_url.get_text()).empty());
     if (open != m_was_open) {
         m_was_open = open;
@@ -1126,7 +1180,10 @@ Gtk::Window* PasswordsPage::window() { return dynamic_cast<Gtk::Window*>(get_roo
 
 InfoView PasswordsPage::info() const {
     InfoView v;
-    v.empty = m_vault ? "Pick a login." : "Your passwords are locked -- Unlock… with the YubiKey.";
+    v.empty = !m_vault ? "Your passwords are locked -- Unlock… with the YubiKey."
+              : m_new_mode ? "A new login -- Save keeps it."
+                           : "Pick a login.";
+    if (m_new_mode) return v;
     if (!m_vault || m_sel.empty()) return v;
     const auto& l = m_loaded;
     v.icon = prot_icon(l.protection);

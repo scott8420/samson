@@ -133,6 +133,7 @@ chk "It Is the Site's -- Save: Bank saved" shows Bank "123456"
 echo "-- Import KeePassXC's CSV, then delete it --"
 mkdir -p $W/csv; printf '"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"\n"Root/Shop","Amazon","scott","amz-pass","https://amazon.com","","","0","",""\n"Root","Gmail","scott@example.com","x","https://mail.google.com","","","0","",""\n' > $W/csv/export.csv
 click 191 28 2; shot 15-import-dialog
+click 500 160 0.5   # the dialog has the keyboard (no window manager here)
 xdotool key ctrl+l; sleep 0.5; xdotool type --delay 10 "$W/csv/"; sleep 0.5; xdotool key Return; sleep 1.5   # its own folder
 xdotool mousemove 207 88 click --repeat 2 --delay 120 1; sleep 3; shot 16-imported                          # export.csv, the only row
 chk "logged: imported 1 (1 skipped)" logged "passwords: imported 1 (1 skipped, 0 refused)"
@@ -155,6 +156,12 @@ chk "Show them: the ready ones" logged "passwords: showing the ready ones"
 shot 23b-ready-only
 chk "...and Samson is still running" pgrep -x samson
 xdotool key F2; sleep 1.5; shot 24-cheat-sheet; xdotool key ctrl+shift+i; sleep 0.8   # the recipes (eyes); the panel shut
+echo "-- s021: the right-click menu --"
+xdotool mousemove 370 255 click 3; sleep 1; shot 25-context-menu
+click 370 319 1.5; shot 26-menu-trashed                # Move to Trash (the menu)
+chk "the menu's Move to Trash: GitHub in Samson Trash" bash -c "$B/samson-cli pw list --trash </dev/null | grep -q GitHub"
+xdotool key ctrl+z; sleep 1.5
+chk "Ctrl+Z: GitHub back" bash -c "! $B/samson-cli pw list --trash </dev/null | grep -q GitHub"
 echo "-- Lock --"
 click 945 85 1.5; shot 20-locked
 chk "logged: locked" logged "passwords: locked (lease ended)"
