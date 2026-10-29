@@ -4,6 +4,7 @@
 #include "prefs/Settings.hpp"
 #include "CatalogPage.hpp"
 #include "PasswordsPage.hpp"
+#include "FidoPanel.hpp"
 #include "HealthPage.hpp"
 #include "ContainersPage.hpp"
 #include "Log.hpp"

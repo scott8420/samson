@@ -1,0 +1,7 @@
+{
+  "name": "io.github.example.samson",
+  "description": "Samson's passwords for Brave (read-only, under Samson's unlock)",
+  "path": "@BIN@/samson-host",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://fkkmjhgnmkkedakphpnahpkgcodhidph/"]
+}

@@ -20,6 +20,7 @@ std::string lower(std::string s) {
 // The registrable part, roughly: two labels, three under a two-letter
 // country code's "co" / "com" / "org" / "net" / "gov" / "ac".
 std::string registrable(const std::string& h) {
+    if (!h.empty() && (h.front() == '[' || h.find_first_not_of("0123456789.") == std::string::npos)) return h;   // an IP
     std::vector<std::string> ls;
     std::size_t a = 0;
     for (std::size_t b; (b = h.find('.', a)) != std::string::npos; a = b + 1) ls.push_back(h.substr(a, b - a));
@@ -34,6 +35,8 @@ std::string registrable(const std::string& h) {
     return out;
 }
 }  // namespace
+
+std::string base_domain(const std::string& host) { return registrable(host); }
 
 std::string host_of(std::string_view url) {
     std::string h(url);

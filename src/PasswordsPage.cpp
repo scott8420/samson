@@ -1112,6 +1112,47 @@ bool PasswordsPage::on_link(const Glib::ustring& uri) {
     return true;
 }
 
+// ── s020 CP4: the Keys page's passkey list ──────────────────────────────────
+namespace {
+bool site_matches(const std::string& host, const std::string& site) {
+    if (host.empty() || site.empty()) return false;
+    if (host == site) return true;
+    return host.size() > site.size() && host.compare(host.size() - site.size() - 1, site.size() + 1, "." + site) == 0;
+}
+}  // namespace
+
+std::string PasswordsPage::login_for_site(const std::string& site) const {
+    if (!m_vault) return "";
+    for (auto& l : m_vault->list(false)) {
+        const bool hit = site_matches(pw::host_of(l.url), site);
+        const std::string t = l.title;
+        l.wipe();
+        if (hit) return t;
+    }
+    return "";
+}
+
+std::string PasswordsPage::mark_passkey(const std::string& site, const std::string& key_label) {
+    if (!m_vault) return "Unlock your passwords first (Ctrl+0).";
+    if (dirty() && !on_save()) return "The login being edited could not be saved -- see the Passwords page.";
+    for (auto& l : m_vault->list(false)) {
+        if (!site_matches(pw::host_of(l.url), site)) { l.wipe(); continue; }
+        pw::Login n = l;
+        l.wipe();
+        n.protection = pw::Protection::Passkey;
+        if (std::find(n.keys.begin(), n.keys.end(), key_label) == n.keys.end()) n.keys.push_back(key_label);
+        const std::string err = pw::verbs::edit(m_journal, m_store, n);
+        const std::string title = n.title;
+        n.wipe();
+        if (err.empty()) {
+            if (auto lg = log::get(log::Area::Jobs)) lg->info("passwords: a login marked passkey (Keys page)");
+            reload_list();
+        }
+        return err.empty() ? "" : err;
+    }
+    return "No login for " + site + " in Passwords.";
+}
+
 // ── undo ────────────────────────────────────────────────────────────────────
 void PasswordsPage::undo() {
     if (!m_vault || m_running) return;

@@ -35,6 +35,7 @@
 //   samson-cli catalog scan DIR...       (older sealed files: name, size, date, where -- no key)
 //   samson-cli pw status | unlock | lock | list | search | show | add | edit | rm | restore | purge |
 //                 history | gen | import FILE.csv   (s020, M15: passwords; the lease is 24 h or logout)
+//   samson-cli fido list | passkeys | set-pin [--device N]   (s020, M15 CP4: FIDO2 -- PIN, passkeys)
 //   samson-cli hot status                (M6: the hot folder -- folders, files waiting, samsond running?)
 //   samson-cli hot seal PATH...          (M6: right-click Seal -- like the hot folder: the seal into
 //                                         ~/Samson/sealed, the original into ~/Samson/seal-done; a folder
@@ -59,6 +60,7 @@
 #include "vault/Keyring.hpp"
 #include "vault/Pkcs11.hpp"
 #include "vault/Piv.hpp"
+#include "vault/Fido.hpp"
 #include "vault/Recovery.hpp"
 #include "vault/Seal.hpp"
 
@@ -101,7 +103,7 @@ Args parse(int argc, char** argv) {
     static const std::set<std::string> with_value = {"--keyring", "--module", "--serial", "--label", "-o",
                                                      "--outbox", "--part-size", "--size", "--for", "--older", "--count",
                                                      "--title", "--user", "--url", "--group", "--notes", "--protection",
-                                                     "--keys", "--length"};
+                                                     "--keys", "--length", "--device"};
     Args a;
     for (int i = 1; i < argc; ++i) {
         std::string s = argv[i];
@@ -1802,6 +1804,88 @@ int pw_import(Ctx& c, const Args& a) {
     return 0;
 }
 
+// ── s020 (M15 CP4): the YubiKeys as security keys (FIDO2) ───────────────────
+namespace fid = samson::vault::fido;
+
+fid::Device fido_pick(const std::vector<fid::Device>& ds, const Args& a) {
+    std::vector<fid::Device> keys;
+    for (const auto& d : ds) if (d.fido2) keys.push_back(d);
+    if (keys.empty()) throw std::runtime_error("no FIDO2 YubiKey is plugged in");
+    if (a.flag("--device")) {
+        const auto i = std::stoul(a.get("--device"));
+        if (i < 1 || i > keys.size()) throw std::runtime_error("--device is 1 to " + std::to_string(keys.size()));
+        return keys[i - 1];
+    }
+    if (keys.size() > 1) throw std::runtime_error(std::to_string(keys.size()) + " FIDO2 keys are plugged in -- add --device N (samson-cli fido list)");
+    return keys[0];
+}
+
+int fido_list() {
+    auto lib = fid::Library::load();
+    const auto ds = lib->devices();
+    std::size_t n = 0;
+    for (const auto& d : ds) {
+        if (!d.fido2) { std::cout << "-  " << d.product << "  (U2F only -- no passkeys)\n"; continue; }
+        std::cout << ++n << ". " << d.product << (d.firmware.empty() ? "" : "  firmware " + d.firmware) << "\n";
+        std::cout << "   FIDO2 PIN   " << (d.pin_set ? "set" + (d.retries >= 0 ? " (" + std::to_string(d.retries) + " tries left)" : std::string()) :
+                                                      std::string("NOT SET -- passkeys need one (samson-cli fido set-pin)")) << "\n";
+        if (d.passkeys_free >= 0) std::cout << "   passkeys    " << d.passkeys_free << " places free\n";
+        else std::cout << "   passkeys    (the FIDO2 PIN shows how many: samson-cli fido passkeys)\n";
+    }
+    if (ds.empty()) std::cout << "no FIDO2 key is plugged in\n";
+    return 0;
+}
+
+int fido_passkeys(Ctx& c, const Args& a) {
+    auto lib = fid::Library::load();
+    const auto d = fido_pick(lib->devices(), a);
+    v::Secret pin = read_secret("FIDO2 PIN (not the PIV PIN Samson seals with): ");
+    const auto pk = lib->passkeys(d.path, pin);
+    pin.wipe();
+    std::cout << pk.used << " passkey" << (pk.used == 1 ? "" : "s") << " on it, room for " << pk.free << " more\n";
+    // Beside each site: the login in Passwords, if they are unlocked.
+    std::unique_ptr<pwd::Vault> vt;
+    std::vector<pwd::Login> logins;
+    const auto pp = pwd::default_paths();
+    if (pwd::has_key(pp)) {
+        if (auto key = pwd::lease::take(pwd::load_key(pp))) {
+            vt = std::make_unique<pwd::Vault>(pwd::Vault::open(pp, *key, c.ring.recipients()));
+            logins = vt->list(false);
+            c.held.push_back(std::move(key));
+        }
+    }
+    for (const auto& s : pk.sites) {
+        std::cout << "  " << s.id << (s.name.empty() || s.name == s.id ? "" : "  (" + s.name + ")");
+        for (const auto& l : logins) {
+            const std::string h = pwd::host_of(l.url);
+            if (!h.empty() && (h == s.id || (h.size() > s.id.size() && h.compare(h.size() - s.id.size() - 1, s.id.size() + 1, "." + s.id) == 0))) {
+                std::cout << "  -- in Passwords: " << l.title << " [" << pwd::describe(l.protection) << "]";
+                break;
+            }
+        }
+        std::cout << "\n";
+    }
+    for (auto& l : logins) l.wipe();
+    return 0;
+}
+
+int fido_set_pin(const Args& a) {
+    auto lib = fid::Library::load();
+    const auto d = fido_pick(lib->devices(), a);
+    if (d.pin_set) throw std::runtime_error("this YubiKey has a FIDO2 PIN already -- Samson only sets a first one");
+    std::cerr << "A FIDO2 PIN (4 to 63 characters) -- websites ask for it with passkeys. It is NOT the PIV PIN\n"
+                 "Samson seals with; you may make it the same. Eight wrong tries block it.\n";
+    v::Secret p1 = read_secret("New FIDO2 PIN: ");
+    v::Secret p2 = read_secret("Again: ");
+    const bool same = p1.size() == p2.size() && std::memcmp(p1.data(), p2.data(), p1.size()) == 0;
+    p2.wipe();
+    if (!same) { p1.wipe(); throw std::runtime_error("the two did not match -- nothing changed"); }
+    lib->set_pin(d.path, p1);
+    p1.wipe();
+    std::cout << "FIDO2 PIN set\n";
+    return 0;
+}
+
 int usage() {
     std::cerr <<
         "samson-cli keys list | add-recovery | add-yubikey --serial N [--label L] | remove FP | test [--recovery] | yubikeys | setup --serial N --label L [--test-slot] | check | trust\n"
@@ -1829,6 +1913,7 @@ int usage() {
         "samson-cli pw edit NAME|ID [the same, --password asks for a new one] | rm | restore | purge --yes\n"
         "samson-cli pw gen [--length N] [--no-symbols] | import FILE.csv   (KeePassXC's CSV export)\n"
         "samson-cli pw next      (s020: password-only logins at sites that take a YubiKey -- where to start)\n"
+        "samson-cli fido list | passkeys [--device N] | set-pin [--device N]   (s020: the YubiKeys as security keys)\n"
         "global: --keyring PATH  --module PATH\n";
     return 2;
 }
@@ -1893,6 +1978,13 @@ int main(int argc, char** argv) {
         }
         if (cmd == "settings") { const int r = settings_cmd(a); return r == 2 ? usage() : r; }
         if (cmd == "reset") return reset_cmd(c, a);
+        if (cmd == "fido") {
+            const std::string sub = a.pos.size() > 1 ? a.pos[1] : "list";
+            if (sub == "list") return fido_list();
+            if (sub == "passkeys") return fido_passkeys(c, a);
+            if (sub == "set-pin") return fido_set_pin(a);
+            return usage();
+        }
         if (cmd == "pw" || cmd == "passwords") {
             const std::string sub = a.pos.size() > 1 ? a.pos[1] : "status";
             if (sub == "status") return pw_status(c);

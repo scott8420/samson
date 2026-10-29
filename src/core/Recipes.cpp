@@ -123,9 +123,13 @@ const std::vector<Recipe>& recipes() {
           "*Protected by* -> *Password + YubiKey* (or *Passkey on a YubiKey*), tick both keys -> *Save*."},
          "The amber dot goes when a login has both keys and its recovery codes -- the goal for every site that takes one."},
 
-        {"passkey", "Passkey or security key?", {"passwords"},
+        {"passkey", "Passkey or security key?", {"passwords", "keys"},
          {"Security key: you still type the password, then touch the YubiKey. More sites offer this.",
           "Passkey on the YubiKey: no password at all -- the site asks for the YubiKey and its FIDO2 PIN, you touch it.",
+          "The FIDO2 PIN, once per YubiKey: [Keys|keys] (Ctrl+5) -> *Security keys on websites* -> *Set FIDO2 PIN…*. "
+          "It is not the PIN Samson seals with.",
+          "Which websites hold a passkey: the same place -> *Passkeys…* -> the FIDO2 PIN. *Mark as Passkey* updates the "
+          "login in Passwords (one YubiKey plugged in at a time).",
           "A passkey takes one of the YubiKey's passkey places (25 or 100, by its firmware); a security key takes none.",
           "Some sites want to keep a passkey in the browser or on a phone -- pick the *security key* or *USB key* choice "
           "so it goes on the YubiKey.",

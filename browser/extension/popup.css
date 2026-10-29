@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; --fg: #1d1d1f; --dim: #6e6e73; --line: #d2d2d7; --hover: #f0f0f3; --accent: #c88a00; }
+@media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --dim: #a1a1a6; --line: #3a3a3c; --hover: #2c2c2e; } }
+body { font: 13px system-ui, sans-serif; color: var(--fg); margin: 0; width: 300px; padding: 10px 12px; }
+header { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+header img { width: 20px; height: 20px; border-radius: 4px; }
+#site { color: var(--dim); margin-bottom: 8px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; margin-bottom: 6px; cursor: pointer; }
+li:hover, li:focus { background: var(--hover); outline: none; }
+li b { display: block; }
+li span { color: var(--dim); }
+#note { color: var(--dim); margin: 6px 0 0; }
+#note.bad { color: #c01c28; }
+button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--accent); color: white; cursor: pointer; }

@@ -15,12 +15,14 @@
 //                       order; state: open | unlocked | locked | missing |
 //                       unknown (no udisks)
 //     AnyOpen     b      at least one container is attached
+//     Passwords   s      s020: "" (none yet) | "locked" | "until HH:MM" (the lease)
 //
 //   methods
 //     Lock(s file)          unmount + lock + detach; a D-Bus error with the
 //                           plain words if it will not (a file in use)
 //     LockAll() -> (as)     every open one; returns "Name: why" for each
-//                           that would not lock (a notification says so too)
+//                           that would not lock (a notification says so too);
+//                           ends the catalog AND the passwords leases (s020)
 //     Refresh()             re-read containers.json and udisks now
 //
 // Opening a container is NOT here: it needs the PIN, so the tile asks the

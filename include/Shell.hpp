@@ -62,6 +62,7 @@ class ArchivePage;
 class RestorePage;
 class CatalogPage;
 class PasswordsPage;
+class FidoPanel;
 class HealthPage;
 class TrashPage;
 class OriginalsPage;
@@ -302,6 +303,7 @@ private:
     std::unique_ptr<RestorePage>     m_restore;
     std::unique_ptr<ContainersPage>  m_containers;
     std::unique_ptr<CatalogPage>     m_catalog;
+    std::unique_ptr<FidoPanel>       m_fido;       // s020 (M15 CP4): the Keys page's FIDO2 section
     std::unique_ptr<PasswordsPage>   m_passwords;  // s020 (M15 CP2): logins, under the YubiKeys
     std::unique_ptr<HealthPage>      m_health;
     std::unique_ptr<OriginalsPage>   m_originals; // s016 (M10 CP4): kept originals and their verdicts

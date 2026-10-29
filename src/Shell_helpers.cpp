@@ -5,6 +5,7 @@
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
 #include "PasswordsPage.hpp"
+#include "FidoPanel.hpp"
 #include "Log.hpp"
 #include "SecretDialog.hpp"
 #include "vault/Error.hpp"

@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Samson",
+  "version": "1.0",
+  "description": "Fill a login from Samson's passwords -- only when you click.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1hhcXWrPZuL89ee7F33ucxIaJgo/memB7ocQk/KYYtfLhDXG7SYFRicCPzkMmWUTEQdFewjimLyRjNDOabpGhZCJUf3AFlPN06tapq+zZzmB8kJ5X0sa3fHn7E2/wFmtbh/9GKWGcmm4gmHjOibWkIlHsQSiqgH2XryLQN7MTAd0EHcIIsv7Th+bAE+yaWb8hoXSUWarKhZ878sebr5HRU4N7grawcFrZoGX6qab1gmcb/15itMjOz3Zx51INDR4C0JsEIa+RgzLPNvPYqxKmB/8ku9sTrHJgshauDwKzdgJSwS75C0+UbAo4D1LwaIQ+bTmGh5xj8JhbTv718Fy7QIDAQAB",
+  "permissions": ["nativeMessaging", "activeTab", "scripting"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Samson -- fill a login",
+    "default_icon": {"16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png"}
+  },
+  "icons": {"16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png"}
+}

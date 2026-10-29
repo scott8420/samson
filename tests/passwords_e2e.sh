@@ -158,11 +158,80 @@ echo "-- gen --"
 expect "gen" S pw gen --length 30 --no-symbols
 [[ $(tr -d '\n' <"$w/out" | wc -c) == 30 ]] && ok "30 characters" || bad "30 characters"
 
+echo "-- CP4: the YubiKeys as security keys (a fake libfido2) --"
+export SAMSON_FIDO2="$build/libfake_fido2.so" FAKE_FIDO2_STATE="$w/fido.json"
+cat > "$FAKE_FIDO2_STATE" <<'JSON'
+{"devices":[{"path":"/fake/hid0","product":"YubiKey OTP+FIDO+CCID","fw":[5,4,3],"pin":"","tries":8,
+             "rk_total":25,"rk_report":false,"rps":[["github.com","GitHub"],["accounts.example.org","Example"]]}]}
+JSON
+expect "fido list" S fido list
+has "firmware 5.4.3" "list: the firmware"
+has "NOT SET" "list: no FIDO2 PIN yet -- and how to set one"
+expect_fail "set-pin: two different PINs refused" bash -c "printf '1234\n5678\n' | '$cli' --keyring '$ring' fido set-pin"
+grep -qE '"pin": *""' "$FAKE_FIDO2_STATE" && ok "  nothing changed on the key" || bad "  nothing changed"
+expect_fail "set-pin: 3 characters refused" bash -c "printf '123\n123\n' | '$cli' --keyring '$ring' fido set-pin"
+expect "set-pin: a first FIDO2 PIN" bash -c "printf '24680\n24680\n' | '$cli' --keyring '$ring' fido set-pin"
+has "FIDO2 PIN set" "  says so"
+expect "fido list" S fido list
+has "set (8 tries left)" "list: set, 8 tries left"
+expect_fail "set-pin again: refused (only a first one)" bash -c "printf '1111\n1111\n' | '$cli' --keyring '$ring' fido set-pin"
+has "already" "  in plain words"
+expect_fail "passkeys: a wrong FIDO2 PIN" bash -c "printf '9999\n' | '$cli' --keyring '$ring' fido passkeys"
+has "7 tries left" "  says how many tries are left"
+expect "passkeys: the right FIDO2 PIN" bash -c "printf '24680\n' | '$cli' --keyring '$ring' fido passkeys"
+has "2 passkeys on it, room for 23 more" "passkeys: how many, room left"
+has "github.com  (GitHub)  -- in Passwords: GitHub" "passkeys: github.com matched to the GitHub login"
+grep -q '"tries": 8' "$FAKE_FIDO2_STATE" && ok "  the right PIN put the tries back to 8" || bad "  tries back to 8"
+python3 - "$FAKE_FIDO2_STATE" <<'PY'
+import json, sys
+p = sys.argv[1]; j = json.load(open(p))
+j["devices"].append({"path":"/fake/hid1","product":"YubiKey OTP+FIDO+CCID","fw":[5,7,1],"pin":"","tries":8,
+                     "rk_total":100,"rk_report":True,"rps":[]})
+json.dump(j, open(p, "w"))
+PY
+expect "fido list: two keys" S fido list
+has "100 places free" "a 5.7 key says its free places without the PIN"
+expect_fail "passkeys with two keys and no --device: refused" bash -c "printf '24680\n' | '$cli' --keyring '$ring' fido passkeys"
+has "add --device N" "  says to pick one"
+expect "passkeys --device 1" bash -c "printf '24680\n' | '$cli' --keyring '$ring' fido passkeys --device 1"
+unset SAMSON_FIDO2 FAKE_FIDO2_STATE
+
+echo "-- CP5: samson-host, Brave's way in (native messaging) --"
+O="chrome-extension://fkkmjhgnmkkedakphpnahpkgcodhidph/"
+mkdir -p "$XDG_CONFIG_HOME/samson"; cp "$ring" "$XDG_CONFIG_HOME/samson/keyring.json"   # the host reads the usual keyring
+NM() { python3 "$here/nm_call.py" "$build/samson-host" "$@"; }
+expect_fail "another extension: refused" NM "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/" '{"cmd":"status"}'
+has "only Samson's own extension" "  in plain words"
+expect "status" NM "$O" '{"cmd":"status"}'
+has '"unlocked": true' "status: unlocked (the lease, no PIN)"
+expect "find on github.com" NM "$O" '{"cmd":"find","url":"https://github.com/login"}'
+has '"title": "GitHub"' "find: the GitHub login"
+! grep -q password "$w/out" && ok "  find never carries a password" || bad "  find carried a password"
+has '"takes_key": true' "  and says the site takes a YubiKey"
+gid=$(python3 -c "import json,sys; print(json.loads(open('$w/out').readline())['logins'][0]['id'])")
+expect "get GitHub on github.com" NM "$O" "{\"cmd\":\"get\",\"id\":\"$gid\",\"url\":\"https://github.com/session\"}"
+has '"password": "gh-pass"' "get: the password, for its own site"
+expect "get GitHub on another site" NM "$O" "{\"cmd\":\"get\",\"id\":\"$gid\",\"url\":\"https://github.com.evil.example/login\"}"
+has "not for this website" "get: refused on another site (a look-alike name)"
+! grep -q gh-pass "$w/out" && ok "  no password sent" || bad "  a password was sent"
+expect "find on http (not https)" NM "$O" '{"cmd":"find","url":"http://github.com/login"}'
+has "not secure" "http pages get nothing"
+expect "find on accounts.google.com" NM "$O" '{"cmd":"find","url":"https://accounts.google.com/signin"}'
+has '"title": "Gmail"' "the Gmail login (mail.google.com) on Google's sign-in page (same base domain)"
+expect "find on a site with no login" NM "$O" '{"cmd":"find","url":"https://example.net/"}'
+has '"logins": \[\]' "no login: an empty list"
+expect "two requests on one connection" NM "$O" '{"cmd":"status"}' '{"cmd":"find","url":"https://amazon.com/"}'
+[[ $(grep -c '"ok": true' "$w/out") == 2 ]] && ok "  both answered" || bad "  both answered"
+expect "a request that is not JSON" NM "$O" 'not json'
+has '"ok": false' "  answered with an error, not a crash"
+
 echo "-- lock, then the paper reads once --"
 expect "lock" S pw lock
 has "lease ended" "lock: ended"
 expect_fail "list after lock: refused" S pw list
 has "passwords are locked" "  in plain words"
+expect "samson-host while locked" NM "$O" '{"cmd":"find","url":"https://github.com/login"}'
+has '"locked": true' "samson-host: locked -- nothing given, says to unlock in Samson"
 expect "list --recovery (paper, once)" bash -c "printf '%s\n' '$code' | '$cli' --module '$mod' --keyring '$ring' pw list --recovery"
 has "4 logins" "the paper reads all four"
 expect "status: still locked" S pw status
@@ -179,6 +248,22 @@ secret-tool search xdg:schema io.github.example.Samson.PasswordsLease fp "$fp" >
 printf 'samson-pw-lease-v1 %s %s' "$(( $(date +%s) + 90*86400 ))" "$hex" | secret-tool store --label long xdg:schema io.github.example.Samson.PasswordsLease fp "$fp"
 expect_fail "a lease longer than 24 h (written by hand): refused" S pw list
 has "not right" "  says so, and removes it"
+
+echo "-- the tile (samsond): Passwords state; Lock All locks them --"
+expect "unlock (for the tile)" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' pw unlock"
+export SAMSON_HOT_DIR="$w/hot" SAMSON_NOTIFY_LOG="$w/notes"
+"$build/samsond" --keyring "$ring" </dev/null >/dev/null 2>"$w/samsond.log" & sd=$!
+G() { gdbus call --session -d io.github.example.Samson.Daemon -o /io/github/example/Samson/Daemon "$@" 2>&1; }
+for _ in $(seq 50); do G -m org.freedesktop.DBus.Properties.Get io.github.example.Samson.Daemon1 Passwords 2>/dev/null | grep -q until && break; sleep 0.1; done
+G -m org.freedesktop.DBus.Properties.Get io.github.example.Samson.Daemon1 Passwords >"$w/out"
+has "until [0-9][0-9]:[0-9][0-9]" "the tile sees: Passwords unlocked until HH:MM"
+G -m io.github.example.Samson.Daemon1.LockAll >"$w/out"
+expect_fail "after Lock All: the CLI is locked out" S pw list
+has "passwords are locked" "  Lock All ended the passwords lease"
+grep -q "passwords locked" "$w/samsond.log" && ok "samsond logged: passwords locked" || { bad "samsond logged it"; cat "$w/samsond.log"; }
+G -m org.freedesktop.DBus.Properties.Get io.github.example.Samson.Daemon1 Passwords >"$w/out"
+has "'locked'" "the tile sees: Passwords locked"
+kill $sd 2>/dev/null; wait $sd 2>/dev/null
 
 echo "-- logout: the session collection goes --"
 expect "unlock again" bash -c "echo 123456 | '$cli' --module '$mod' --keyring '$ring' pw unlock"

@@ -39,6 +39,7 @@ const DaemonXml = `
     <property name="LastSeal"   type="s" access="read"/>
     <property name="Containers" type="a(ssssb)" access="read"/>
     <property name="AnyOpen"    type="b" access="read"/>
+    <property name="Passwords"  type="s" access="read"/>
     <method name="Lock"><arg name="file" type="s" direction="in"/></method>
     <method name="LockAll"><arg name="failed" type="as" direction="out"/></method>
     <method name="Refresh"/>
@@ -153,6 +154,8 @@ class SamsonToggle extends QuickMenuToggle {
         this._lastItem = this._statusItem();
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
+        // s020: passwords -- the lease's state; a click opens the Passwords page.
+        this._pwItem = this.menu.addAction('Passwords', () => appAction('passwords'), 'dialog-password-symbolic');
         this.menu.addAction('Drop Files to Seal…', () => appAction('drop'), 'document-send-symbolic');
         this._lockAllItem = this.menu.addAction('Lock All', () => this.lockAll(), 'changes-prevent-symbolic');
         this.menu.addAction('Open Samson', () => appAction('containers'), 'drive-multidisk-symbolic');
@@ -231,8 +234,11 @@ class SamsonToggle extends QuickMenuToggle {
         }
         this.subtitle = subtitle;
         this.menu.setHeader(this._gicon, 'Samson', subtitle);
+        const pw = up ? (this._proxy.Passwords ?? '') : '';
+        this._pwItem.visible = pw !== '';
+        this._pwItem.label.text = pw === 'locked' ? 'Passwords: locked' : `Passwords: unlocked ${pw}`;
         this.checked = anyOpen;
-        this._lockAllItem.setSensitive(anyOpen);
+        this._lockAllItem.setSensitive(anyOpen || pw.startsWith('until'));
         this._ext.indicatorVisible(anyOpen);
     }
 

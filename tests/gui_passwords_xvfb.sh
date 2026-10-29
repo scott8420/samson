@@ -25,7 +25,9 @@ export HOME=$W SOFTHSM2_CONF=$W/softhsm2.conf XDG_CONFIG_HOME=$W/config XDG_DATA
 export SAMSON_CATALOG_DIR="$W/catalog" SAMSON_PASSWORDS_DIR="$W/passwords"   # never the real ones
 export DISPLAY=:96 GDK_BACKEND=x11 GSK_RENDERER=cairo NO_AT_BRIDGE=1 GTK_A11Y=none SAMSON_PKCS11_MODULE=$mod
 export SAMSON_HOT_DIR=$W/Samson
+export SAMSON_FIDO2=$B/libfake_fido2.so FAKE_FIDO2_STATE=$W/fido.json     # s020 CP4: a pretend security key
 mkdir -p $W/tokens $W/run; chmod 700 $W/run
+printf '{"devices":[{"path":"/fake/hid0","product":"YubiKey OTP+FIDO+CCID","fw":[5,4,3],"pin":"","tries":8,"rk_total":25,"rps":[["github.com","GitHub"]]}]}' > $FAKE_FIDO2_STATE
 printf 'directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = ERROR\n' $W > $SOFTHSM2_CONF
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  PASS  $1"; }
@@ -162,6 +164,23 @@ click 370 319 1.5; shot 26-menu-trashed                # Move to Trash (the menu
 chk "the menu's Move to Trash: GitHub in Samson Trash" bash -c "$B/samson-cli pw list --trash </dev/null | grep -q GitHub"
 xdotool key ctrl+z; sleep 1.5
 chk "Ctrl+Z: GitHub back" bash -c "! $B/samson-cli pw list --trash </dev/null | grep -q GitHub"
+echo "-- CP4: the Keys page -- the YubiKey as a security key --"
+softhsm2-util --delete-token --token yk-ci >/dev/null 2>&1    # one YubiKey plugged in: Samson knows which
+xdotool key ctrl+5; sleep 2.5; shot 27-keys-fido
+chk "the FIDO2 section: no PIN yet" logged "fido2: 1 key(s) plugged in"
+click 315 584 1.5; shot 28-set-pin                     # Set FIDO2 PIN…
+xdotool type --delay 20 24680; xdotool key Return; sleep 1.2
+xdotool type --delay 20 24680; xdotool key Return; sleep 1.5; shot 29-pin-set
+chk "Set FIDO2 PIN: on the key" grep -q '"pin": "24680"' $FAKE_FIDO2_STATE
+chk "logged: a first PIN set (no PIN in the log)" bash -c "grep -q 'fido2: a first PIN set' $W/app.log && ! grep -q 24680 $W/app.log"
+click 315 584 1.5                                      # Passkeys… (the same place)
+xdotool type --delay 20 24680; xdotool key Return; sleep 2; shot 30-passkeys
+chk "Passkeys: 1, github.com" logged "fido2: 1 passkey(s), 1 site(s)"
+click 425 71 1.5; shot 31-marked                        # Mark as Passkey
+chk "Mark as Passkey: GitHub is Passkey on a YubiKey, 5C NFC ticked" bash -c "$B/samson-cli pw show GitHub </dev/null | grep -q 'Passkey on a YubiKey' && $B/samson-cli pw show GitHub </dev/null | grep -q '5C NFC'"
+click 470 388 1                                         # Close
+xdotool key ctrl+0; sleep 1.5; click 370 255 0.5; xdotool key ctrl+z; sleep 1.5; shot 32-mark-undone
+chk "on Passwords, Ctrl+Z undoes the mark" bash -c "$B/samson-cli pw show GitHub </dev/null | grep -q 'Password only'"
 echo "-- Lock --"
 click 945 85 1.5; shot 20-locked
 chk "logged: locked" logged "passwords: locked (lease ended)"

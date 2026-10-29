@@ -73,6 +73,8 @@ add_library(samson_vault STATIC
     src/vault/Pkcs11.cpp
     # The YubiKey's PIV applet via libykpiv (dlopen'd too) -- the Keys guide (s008).
     src/vault/Piv.cpp
+    # s020 (M15 CP4): the YubiKeys as security keys -- libfido2, dlopen'd too.
+    src/vault/Fido.cpp
 )
 target_include_directories(samson_vault PUBLIC include)
 target_include_directories(samson_vault PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)  # json.hpp, pkcs11.h
@@ -86,6 +88,9 @@ target_compile_options(samson_vault PRIVATE -Wall -Wextra)
 add_library(fake_ykpiv SHARED tests/fake_ykpiv.cpp)
 target_include_directories(fake_ykpiv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 target_link_libraries(fake_ykpiv PRIVATE OpenSSL::Crypto)
+# s020: a pretend libfido2 (SAMSON_FIDO2 -> it, FAKE_FIDO2_STATE -> its keys).
+add_library(fake_fido2 SHARED tests/fake_fido2.cpp)
+target_include_directories(fake_fido2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
 add_executable(samson_vault_selftest tests/vault_selftest.cpp)
 target_link_libraries(samson_vault_selftest PRIVATE samson_vault)
@@ -197,10 +202,16 @@ target_link_libraries(samson_originals_selftest PRIVATE samson_originals)
 # s011 (M7): daemon/Bus.cpp -- the GNOME tile's D-Bus face (status, Lock).
 add_executable(samsond daemon/samsond.cpp daemon/Bus.cpp)
 target_include_directories(samsond PRIVATE ${GIO_INCLUDE_DIRS})
-target_link_libraries(samsond PRIVATE samson_hot samson_container samson_catalog samson_originals ${GIO_LINK_LIBRARIES})
+target_link_libraries(samsond PRIVATE samson_hot samson_container samson_catalog samson_originals samson_passwords ${GIO_LINK_LIBRARIES})
 target_compile_options(samsond PRIVATE -Wall -Wextra)
 
 # samson-cli -- every feature without the GUI; the recovery path of last resort.
+# s020 (M15 CP5): Brave's way in -- a native messaging host, read-only, under the lease.
+add_executable(samson-host host/samson-host.cpp)
+target_include_directories(samson-host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party ${GIO_INCLUDE_DIRS})
+target_link_libraries(samson-host PRIVATE samson_passwords ${GIO_LINK_LIBRARIES})
+target_compile_options(samson-host PRIVATE -Wall -Wextra)
+
 add_executable(samson-cli cli/main.cpp)
 target_link_libraries(samson-cli PRIVATE samson_archive samson_container samson_hot samson_catalog samson_originals samson_passwords)
 target_compile_options(samson-cli PRIVATE -Wall -Wextra)
@@ -253,6 +264,7 @@ add_executable(samson
     src/RestorePage.cpp
     src/CatalogPage.cpp
     src/PasswordsPage.cpp      # s020 (M15 CP2): Passwords
+    src/FidoPanel.cpp          # s020 (M15 CP4): the Keys page's FIDO2 section
     src/HealthPage.cpp
     src/TrashPage.cpp
     src/OriginalsPage.cpp

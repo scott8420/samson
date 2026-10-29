@@ -5,6 +5,7 @@
 #include "RestorePage.hpp"
 #include "CatalogPage.hpp"
 #include "PasswordsPage.hpp"
+#include "FidoPanel.hpp"
 #include "HealthPage.hpp"
 #include "ContainersPage.hpp"
 #include "Log.hpp"
@@ -457,6 +458,25 @@ void Shell::build_keys_page() {  // zone: the Keys page
     m_keys_result.set_wrap(true);
     m_keys_result.set_visible(false);
     m_keys_page.append(m_keys_result);
+
+    // s020 (M15 CP4): the same YubiKeys as security keys on websites.
+    {
+        FidoPanel::Host h;
+        h.plugged = [this] {
+            std::vector<std::string> out;
+            for (const auto& e : m_ring.entries())
+                if (e.kind == vault::KeyKind::Piv && m_plugged.count(e.serial)) out.push_back(e.label);
+            return out;
+        };
+        h.login_for = [this](const std::string& site) { return m_passwords ? m_passwords->login_for_site(site) : std::string(); };
+        h.mark = [this](const std::string& site, const std::string& key) {
+            return m_passwords ? m_passwords->mark_passkey(site, key) : std::string("Passwords are not here");
+        };
+        h.alert = [this](const std::string& m, const std::string& d) { alert(m, d); };
+        m_fido = std::make_unique<FidoPanel>(std::move(h));
+        m_fido->build();
+        m_keys_page.append(*m_fido);
+    }
 
     // Setting keys up, in the window (s008 -- was two terminal commands).
     m_keys_setup.set_tool("list-add-symbolic", "Set Up", "Set Up a YubiKey… -- Samson walks you through it: PIN, PUK, the key made on the YubiKey, a check");

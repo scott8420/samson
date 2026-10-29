@@ -1,6 +1,9 @@
 #include "Bus.hpp"
 
 #include "catalog/Catalog.hpp"
+#include "passwords/Passwords.hpp"
+
+#include <ctime>
 #include "container/Container.hpp"
 
 #include <gio/gio.h>
@@ -34,6 +37,7 @@ constexpr const char* kXml = R"XML(
     <property name="LastSeal"   type="s" access="read"/>
     <property name="Containers" type="a(ssssb)" access="read"/>
     <property name="AnyOpen"    type="b" access="read"/>
+    <property name="Passwords"  type="s" access="read"/>
     <method name="Lock"><arg name="file" type="s" direction="in"/></method>
     <method name="LockAll"><arg name="failed" type="as" direction="out"/></method>
     <method name="Refresh"/>
@@ -68,6 +72,22 @@ struct Bus::Impl {
     bool udisks_tried = false;
     std::vector<Box> boxes;
     bool any_open = false;
+    std::string passwords;                // s020: "" | "locked" | "until HH:MM"
+
+    std::string passwords_now() {
+        const auto p = samson::passwords::default_paths();
+        if (!samson::passwords::has_key(p)) return "";
+        try {
+            const auto st = samson::passwords::lease::status(samson::passwords::load_key(p));
+            if (!st.held) return "locked";
+            std::time_t t = static_cast<std::time_t>(st.expires);
+            std::tm tm{};
+            localtime_r(&t, &tm);
+            char b[16];
+            std::strftime(b, sizeof b, "%H:%M", &tm);
+            return std::string("until ") + b;
+        } catch (const std::exception&) { return "locked"; }
+    }
 
     box::Udisks* ud() {
         if (!udisks && !udisks_tried) {
@@ -122,6 +142,7 @@ struct Bus::Impl {
         if (n == "LastSeal") return g_variant_new_string(h.last_seal.c_str());
         if (n == "Containers") return boxes_variant();
         if (n == "AnyOpen") return g_variant_new_boolean(any_open);
+        if (n == "Passwords") return g_variant_new_string(passwords.c_str());
         return nullptr;
     }
 
@@ -142,6 +163,7 @@ struct Bus::Impl {
         std::vector<const char*> ch;
         if (now != boxes) { boxes = std::move(now); ch.push_back("Containers"); }
         if (open != any_open) { any_open = open; ch.push_back("AnyOpen"); }
+        if (auto pw = passwords_now(); pw != passwords) { passwords = std::move(pw); ch.push_back("Passwords"); }
         emit(ch);
     }
 
@@ -216,8 +238,10 @@ struct Bus::Impl {
             // s012 (M8): Lock All also ends the catalog lease (ARC: "dropped at
             // timeout and Lock All"). Screen lock does not.
             const bool lease = samson::catalog::lease::end();
+            const bool pw = samson::passwords::lease::end();     // s020: passwords too
+            refresh_boxes();
             log("lock all (tile): " + std::to_string(locked) + " locked, " + std::to_string(bad) + " would not" +
-                (lease ? "; catalog lease ended" : ""));
+                (lease ? "; catalog lease ended" : "") + (pw ? "; passwords locked" : ""));
             if (bad) notify(bad == 1 ? "1 container is still open" : std::to_string(bad) + " containers are still open", body);
             g_dbus_method_invocation_return_value(inv, g_variant_new("(as)", &failed));
         } else {

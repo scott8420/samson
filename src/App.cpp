@@ -59,6 +59,11 @@ void App::on_startup() {
         s->present();
         s->show_page("containers");
     });
+    add_action("passwords", [this] {          // s020: the tile's Passwords line
+        Shell* s = ensure_shell();
+        s->present();
+        s->show_page("passwords");
+    });
 }
 
 void App::show_drop() {

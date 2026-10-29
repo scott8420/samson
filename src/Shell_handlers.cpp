@@ -11,6 +11,7 @@
 #include "HealthPage.hpp"
 #include "CatalogPage.hpp"
 #include "PasswordsPage.hpp"
+#include "FidoPanel.hpp"
 #include "OriginalsPage.hpp"
 #include "originals/Originals.hpp"
 #include "KeysHelp.hpp"
@@ -159,6 +160,7 @@ void Shell::on_lock() {  // handler: forget the unlocked key
 void Shell::on_refresh_keys() {  // handler
     load_keys();
     repaint_keys();
+    if (m_fido) m_fido->refresh();   // s020 (CP4): the FIDO2 side too
     update_actions();
 }
 

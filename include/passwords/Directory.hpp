@@ -39,5 +39,9 @@ private:
 };
 
 std::string host_of(std::string_view url);   // "https://www.Mail.Google.com/x" -> "mail.google.com"
+// The base domain, roughly: two labels, three under a two-letter country
+// code's co / com / org / net / gov / ac. "accounts.google.com" -> "google.com",
+// "www.amazon.co.uk" -> "amazon.co.uk". An IP address or a one-label host: itself.
+std::string base_domain(const std::string& host);
 
 }  // namespace samson::passwords

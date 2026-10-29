@@ -75,6 +75,12 @@ public:
     std::string summary() const;
     InfoView info() const;
 
+    // s020 CP4 (the Keys page's passkey list): the login for a website ("" =
+    // none, or locked), and marking it "Passkey on a YubiKey" with that key
+    // ticked -- a step on this page's journal. Returns "" or why not.
+    std::string login_for_site(const std::string& site) const;
+    std::string mark_passkey(const std::string& site, const std::string& key_label);
+
 private:
     void on_unlock();
     void on_lock();
