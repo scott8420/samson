@@ -14,5 +14,5 @@ cmake -B build
 cmake --build build -- -j"$(nproc)"
 echo ""
 echo "Built: ./build/samson, ./build/samson-cli, ./build/samsond, and the selftests"
-echo "Desktop (once): tools/install-desktop.sh -- menu entry, right-click Scripts, the hot folder service"
+echo "Install (once): ./install.sh --no-build   -- everything into GNOME; undo: ./uninstall.sh"
 echo "Smoke: ./build/samson_selftest && ./build/samson_vault_selftest && ./build/samson_archive_selftest && ./build/samson_container_selftest && ./build/samson_catalog_selftest && ./build/samson_originals_selftest"

@@ -66,6 +66,10 @@ PaperKeyDialog::PaperKeyDialog()
     m_code.set_margin_top(8);
     m_code.set_margin_bottom(8);
     p1->append(m_code);
+    // The alphabet is A-Z and 2-7: no 0, 1, 8 or 9 ever appears, so every
+    // round letter is O and every stick is I. Say so where it is copied.
+    p1->append(*para("<b>No zeros or ones in this code.</b> Every round letter is the letter O; "
+                     "every straight stroke is the letter I. Write them as letters."));
     m_fp.set_xalign(0.0f);
     m_fp.add_css_class("monospace");
     p1->append(m_fp);

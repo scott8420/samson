@@ -19,7 +19,7 @@ split Shell, undo journal, the GTK-free core seam) carry over -- see
 tests/softhsm_e2e.sh          # optional: needs softhsm + opensc
 tests/gui_xvfb.sh             # optional: needs xvfb + xdotool + imagemagick too
 ./build/samson
-tools/install-desktop.sh      # once: menu entry, right-click Scripts, the hot folder service
+./install.sh                  # build + install everything (desktop, Brave, udev rule); undo: ./uninstall.sh
 ```
 
 Fedora deps are at the top of `build.sh`.
