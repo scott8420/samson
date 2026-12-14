@@ -83,8 +83,7 @@ AboutWindow::AboutWindow(Gtk::Window& parent) {
     note->set_margin_top(6);
     note->add_css_class("dim-label");
     note->set_markup(
-        "Personal build, not for distribution. "
-        "Grown from the Cairn starter.");
+        "Free and open source under the MIT licence.");
     page->append(*note);
 
     auto* close_btn = Gtk::make_managed<widgets::Button>(
@@ -162,8 +161,7 @@ Gtk::Widget& AboutWindow::credits_page() {
 
     heading("Made by", true);
     rows({{"Scott", "the idea, the design, and the logo art", "", ""},
-          {"Claude (Anthropic)", "wrote the code with Scott, session by session", "", ""},
-          {"The Cairn starter", "the gtkmm app Samson grew from", "", ""}});
+          {"Claude (Anthropic)", "wrote the code with Scott, session by session", "", ""}});
 
     heading("Built on");
     rows({{"GTK 4 + gtkmm", "the window", "LGPL-2.1+",
@@ -193,7 +191,7 @@ Gtk::Widget& AboutWindow::credits_page() {
 
     auto* note = Gtk::make_managed<Gtk::Label>(
         "Versions shown are the ones running now. Each project's own licence governs it; "
-        "Samson is a personal build, not distributed.");
+        "Samson itself is MIT-licensed.");
     note->set_wrap(true);
     note->set_max_width_chars(56);
     note->set_xalign(0.0f);
