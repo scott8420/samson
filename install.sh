@@ -27,6 +27,16 @@ for a in "$@"; do
     if [ "$a" = --release ]; then RELEASE=1; BUILD_TREE=build-release; else rel_args+=("$a"); fi
 done
 set -- ${rel_args[@]+"${rel_args[@]}"}
+
+# A build-release/ made in another folder (the project moved) makes CMake refuse.
+# It is only a build folder: start it fresh.
+if [ "$RELEASE" = 1 ] && [ -f "$root/build-release/CMakeCache.txt" ]; then
+    was="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$root/build-release/CMakeCache.txt")"
+    if [ "$(realpath -m "$was")" != "$(realpath "$root")" ]; then
+        echo "build-release/ was made for $was -- starting it fresh"
+        rm -rf "$root/build-release"
+    fi
+fi
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 rule=/etc/udev/rules.d/61-samson.rules
 
