@@ -1,4 +1,5 @@
 /build/
+/build-release/
 /backups/
 compile_commands.json
 *.o

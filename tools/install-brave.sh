@@ -12,7 +12,7 @@
 # The paths point at THIS build folder: re-run it if the project moves.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-bin="$root/build"
+bin="${SAMSON_BIN:-$root/build}"
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 dir="${SAMSON_NM_DIR:-$conf/BraveSoftware/Brave-Browser/NativeMessagingHosts}"
 man="$dir/io.github.example.samson.json"

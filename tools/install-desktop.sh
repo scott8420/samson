@@ -15,7 +15,7 @@
 # The paths point at THIS build folder: re-run it if the project moves.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-bin="$root/build"
+bin="${SAMSON_BIN:-$root/build}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 app="$data/applications/io.github.example.Samson.desktop"
