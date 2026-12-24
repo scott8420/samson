@@ -2,19 +2,22 @@
 # install.sh -- s021: build Samson and put ALL of it into GNOME, one command.
 # Runs, in order:
 #   1. ./build.sh                    (incremental; skip with --no-build)
-#   2. tools/install-desktop.sh      menu entry, icon, .smsn type, Nautilus Scripts,
+#   2. the programs are copied to ~/.local/lib/samson (samson, samson-cli,
+#      samsond, samson-host), so no build folder is needed afterwards
+#   3. tools/install-desktop.sh      menu entry, icon, .smsn type, Nautilus Scripts,
 #                                    samsond (hot folder), the Quick Settings tile
-#   3. tools/install-brave.sh        only if Brave is installed for you
-#   4. tools/install-udev-rule.sh    sudo, once: no automount of open containers
+#   4. tools/install-brave.sh        only if Brave is installed for you
+#   5. tools/install-udev-rule.sh    sudo, once: no automount of open containers
 #                                    (skipped when the installed rule is already current)
 #
 #   ./install.sh               build + install (or refresh after a new zip)
-#   ./install.sh --release   build an optimised copy in build-release/, install that
-#   ./install.sh --no-build    install what is already in build/
+#   ./install.sh --release     build an optimised copy in build-release/, install that
+#   ./install.sh --no-build    install what is already built
 #   Undo: ./uninstall.sh
 #
-# Everything points at THIS folder's build/ (build-release/ with --release):
-# re-run it if the project moves.
+# Everything in GNOME points at ~/.local/lib/samson. build/ and build-release/
+# can be deleted once this has run. Keep this folder itself: Brave loads its
+# extension from browser/extension here.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -61,7 +64,22 @@ if [[ $build == 1 ]]; then
     fi
 fi
 
-export SAMSON_BIN="$root/$BUILD_TREE"   # which build the tools below point GNOME at
+step "Programs"
+lib="$HOME/.local/lib/samson"
+progs=(samson samson-cli samsond samson-host)
+for p in "${progs[@]}"; do
+    [[ -x $root/$BUILD_TREE/$p ]] || { echo "missing $BUILD_TREE/$p -- nothing installed (run this without --no-build)"; exit 1; }
+done
+mkdir -p "$lib"
+# Copy beside, then rename: a running Samson keeps its old file, nothing is
+# ever half-written.
+for p in "${progs[@]}"; do
+    install -m 755 "$root/$BUILD_TREE/$p" "$lib/.$p.new"
+    mv -f "$lib/.$p.new" "$lib/$p"
+done
+echo "installed: ${progs[*]} -> $lib"
+
+export SAMSON_BIN="$lib"   # what the tools below point GNOME and Brave at
 step "Desktop: menu, file type, Nautilus Scripts, hot folder, tile"
 "$root/tools/install-desktop.sh"
 
@@ -69,7 +87,7 @@ step "Brave"
 if [[ -d $conf/BraveSoftware/Brave-Browser ]]; then
     "$root/tools/install-brave.sh"
 else
-    echo "Brave not found for this user -- skipped. (Later: tools/install-brave.sh)"
+    echo "Brave not found for this user -- skipped. (Later: run ./install.sh again)"
 fi
 
 step "udev rule (containers open without a password prompt)"
@@ -81,4 +99,5 @@ else
 fi
 
 echo ""
-echo "Samson is installed. A new GNOME tile shows after you log out and back in."
+echo "Samson is installed. If its window was open, close and reopen it for the new version."
+echo "A new GNOME tile shows after you log out and back in."

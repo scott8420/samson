@@ -23,6 +23,7 @@ set -euo pipefail
 serial=$1 label=$2
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cli="${SAMSON_CLI:-$here/build/samson-cli}"
+[[ -x $cli ]] || cli="$HOME/.local/lib/samson/samson-cli"   # the installed one
 [[ -x $cli ]] || { echo "build first: $cli not found" >&2; exit 1; }
 command -v ykman >/dev/null || { echo "sudo dnf install yubikey-manager" >&2; exit 1; }
 

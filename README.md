@@ -56,6 +56,7 @@ cd samson
                         # scripts, samsond, the Quick Settings tile, the Brave
                         # extension (if Brave is installed) and a udev rule (sudo)
 ./install.sh --no-build # install what is already built
+./install.sh --release  # an optimised build; the build folders can go afterwards
 ./uninstall.sh          # undo
 ```
 

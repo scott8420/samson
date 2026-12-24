@@ -12,10 +12,14 @@
 #   tools/install-desktop.sh              install (or refresh) -- run after ./build.sh
 #   tools/install-desktop.sh --uninstall  take it all out (your ~/Samson folders are kept)
 #
-# The paths point at THIS build folder: re-run it if the project moves.
+# Run through ./install.sh the paths point at ~/.local/lib/samson; run by hand,
+# at build/ if there is one.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# install.sh sets SAMSON_BIN (~/.local/lib/samson). By hand: the dev build if there
+# is one, else the installed programs.
 bin="${SAMSON_BIN:-$root/build}"
+if [[ -z ${SAMSON_BIN:-} && ! -x $bin/samson ]]; then bin="$HOME/.local/lib/samson"; fi
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 app="$data/applications/io.github.example.Samson.desktop"

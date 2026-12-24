@@ -9,10 +9,14 @@
 #   tools/install-brave.sh --uninstall  take the host manifest out
 #   SAMSON_NM_DIR=dir                   another browser's NativeMessagingHosts (tests: Chromium)
 #
-# The paths point at THIS build folder: re-run it if the project moves.
+# Run through ./install.sh the paths point at ~/.local/lib/samson; run by hand,
+# at build/ if there is one.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# install.sh sets SAMSON_BIN (~/.local/lib/samson). By hand: the dev build if there
+# is one, else the installed programs.
 bin="${SAMSON_BIN:-$root/build}"
+if [[ -z ${SAMSON_BIN:-} && ! -x $bin/samson-host ]]; then bin="$HOME/.local/lib/samson"; fi
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 dir="${SAMSON_NM_DIR:-$conf/BraveSoftware/Brave-Browser/NativeMessagingHosts}"
 man="$dir/io.github.example.samson.json"
