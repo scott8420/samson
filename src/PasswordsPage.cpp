@@ -234,6 +234,7 @@ void PasswordsPage::build() {
         l->set_xalign(1.0f);
         l->add_css_class("dim-label");
         grid->attach(*l, 0, r);
+        return l;
     };
     auto icon_button = [](Gtk::Button& b, const char* icon, const char* tip) {
         b.set_icon_name(icon);
@@ -323,12 +324,14 @@ void PasswordsPage::build() {
     m_codes_rev.set_child(*codes_scroll);
     m_codes_rev.set_reveal_child(false);
     grid->attach(m_codes_rev, 1, r++, 3, 1);
-    label("Notes");
+    // Notes takes the height the window has left, and scrolls inside itself.
+    label("Notes")->set_valign(Gtk::Align::START);
     m_notes.set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
     m_notes.get_buffer()->signal_changed().connect([this] { if (!m_painting) update_buttons(); });
     auto notes_scroll = Gtk::make_managed<Gtk::ScrolledWindow>();
     notes_scroll->set_child(m_notes);
-    notes_scroll->set_min_content_height(70);
+    notes_scroll->set_min_content_height(160);     // a short window: the form scrolls instead
+    notes_scroll->set_vexpand(true);
     notes_scroll->add_css_class("frame");
     grid->attach(*notes_scroll, 1, r++, 3, 1);
     m_form.append(*grid);
